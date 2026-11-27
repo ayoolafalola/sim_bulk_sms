@@ -24,9 +24,10 @@ const deliveryWait = Duration(minutes: 2);
 class BackgroundJob {
   BackgroundJob({
     required this.host, required this.sms, required this.orchestrator, required this.runner,
-    required this.campaigns, required this.schedules, this.birthdays, this.reportRelay,
+    required this.campaigns, required this.schedules, this.birthdays, this.reportRelay, this.claimRelay,
     DateTime Function()? clock, Future<void> Function(Duration)? sleep,
     this.pollEvery = const Duration(seconds: 2), this.waitForCallbacks = deliveryWait,
+    this.progressEvery = const Duration(seconds: 3),
   })  : _clock = clock ?? DateTime.now,
         _sleep = sleep ?? ((d) => Future<void>.delayed(d));
 
@@ -41,11 +42,19 @@ class BackgroundJob {
   /// Tells Contacts++ what happened to texts it relayed here, so results reach
   /// it with the app closed; null where not wired up (some tests).
   final Future<void> Function()? reportRelay;
-  final Duration pollEvery, waitForCallbacks;
+  /// Claims texts waiting for this phone (sent from the browser or the API)
+  /// and returns their campaigns, plus any claimed earlier that never started.
+  /// Checked on every wake-up, so a missed or late push only delays them.
+  /// Null where not wired up (some tests).
+  final Future<List<int>> Function()? claimRelay;
+  final Duration pollEvery, waitForCallbacks, progressEvery;
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _sleep;
 
   Future<void> run() async {
+    // Pause on the notification: the same request as the app's Pause button.
+    // The sender checks it before each message, so it stops after the current one.
+    host.onPause = campaigns.requestPause;
     while (true) {
       final job = await host.takeJob();
       if (job != null) {
@@ -64,19 +73,21 @@ class BackgroundJob {
   }
 
   Future<void> _runDueSchedules() async {
+    // Campaigns cut off mid-send (the app was killed or the phone restarted):
+    // carry on with the recipients that were never tried.
+    for (final id in await campaigns.interrupted()) {
+      await campaigns.clearInterrupted(id);
+      await _send(id);
+    }
     // Campaigns paused at a send limit whose resume time has come.
     for (final id in await campaigns.dueResumes(_clock())) {
       await _send(id);
     }
+    await _runRelay();
     await _runBirthdays();
     // One run at a time; keep going while runs are due (bounded for safety).
     for (var i = 0; i < 20; i++) {
-      bool canAuto;
-      try {
-        canAuto = (await sms.getCapabilities()).canSendDirectly;
-      } catch (_) {
-        canAuto = false;
-      }
+      final canAuto = await _canAuto();
       final results = await runner.runDue(_clock(), platform: 'android', canAutoSend: canAuto);
       var sent = false;
       for (final r in results) {
@@ -103,12 +114,7 @@ class BackgroundJob {
   Future<void> _runBirthdays() async {
     final b = await birthdays?.runDue(_clock(), platform: 'android');
     if (b == null || b.campaignId == null) return;
-    bool canAuto;
-    try {
-      canAuto = (await sms.getCapabilities()).canSendDirectly;
-    } catch (_) {
-      canAuto = false;
-    }
+    final canAuto = await _canAuto();
     if (canAuto || b.texts == 0) {
       await _send(b.campaignId!);
       return;
@@ -120,15 +126,44 @@ class BackgroundJob {
         '${b.people} ${b.people == 1 ? 'birthday' : 'birthdays'} today. Open Messages++ to send the texts.');
   }
 
+  Future<bool> _canAuto() async {
+    try {
+      return (await sms.getCapabilities()).canSendDirectly;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Texts from the browser or the API. Only claimed when this phone can send
+  /// them by itself; otherwise they wait on the server (or in the app).
+  Future<void> _runRelay() async {
+    final claim = claimRelay;
+    if (claim == null || !await _canAuto()) return;
+    List<int> ids;
+    try {
+      ids = await claim();
+    } catch (_) {
+      return; // offline or signed out: tried again on the next wake-up
+    }
+    for (final id in ids) {
+      await _send(id);
+    }
+  }
+
   Future<void> _send(int campaignId, {int? subscriptionId}) async {
     final c = await campaigns.get(campaignId);
     if (c == null) return;
+    // Already sent (asked for twice, e.g. by a push and a wake-up): nothing to do.
+    if (_finished.contains(c.status)) return;
     final title = 'Sending ${c.name}';
     await host.progress(title: title, text: 'Starting…', total: c.recipientCount);
-    final ticker = Timer.periodic(const Duration(seconds: 3), (_) async {
+    final ticker = Timer.periodic(progressEvery, (_) async {
       final n = await campaigns.statusCounts(campaignId);
       final done = c.recipientCount - (n[RecipientStatus.pending] ?? 0);
-      await host.progress(title: title, text: '$done of ${c.recipientCount}', done: done, total: c.recipientCount);
+      // Pause only while it is really sending (it does nothing before or after).
+      final running = (await campaigns.get(campaignId))?.status == CampaignStatus.running;
+      await host.progress(title: title, text: '$done of ${c.recipientCount}', done: done, total: c.recipientCount,
+          campaignId: running ? campaignId : null);
     });
     LimitHit? hit;
     try {
@@ -153,8 +188,11 @@ class BackgroundJob {
     final limit = hit == null
         ? ''
         : '${limitLabel(hit.kind, email: hit.email)} reached. Resumes automatically at ${formatWhen(hit.resumeAt, now: _clock())}. ';
+    final after = await campaigns.get(campaignId);
+    final pausedByYou = after?.status == CampaignStatus.paused && after?.pausedReason == 'user';
     await host.notifyResult(
-        await _resultTitle(campaignId, c.name), '$limit${_summary(await campaigns.statusCounts(campaignId))}');
+        await _resultTitle(campaignId, c.name), '$limit${_summary(await campaigns.statusCounts(campaignId))}',
+        resumeCampaignId: pausedByYou ? campaignId : null);
   }
 
   /// Never stops sending: an unreported result goes back on the next try
@@ -186,6 +224,10 @@ class BackgroundJob {
       _ => '$name finished',
     };
   }
+
+  static const _finished = {
+    CampaignStatus.completed, CampaignStatus.partiallyCompleted, CampaignStatus.failed, CampaignStatus.cancelled,
+  };
 
   static String _summary(Map<RecipientStatus, int> n) {
     final parts = <String>[

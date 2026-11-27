@@ -53,6 +53,11 @@ String formatWhen(DateTime t, {DateTime? now}) {
 
 /// Why a paused campaign is paused, for the campaign screen. Null if paused by you.
 String? pausedReasonText(Campaign c, {DateTime? now}) {
+  if (c.status == CampaignStatus.paused && c.pausedReason == 'interrupted') {
+    return c.platform == 'android'
+        ? 'Sending stopped when the app was closed. It carries on by itself shortly.'
+        : 'Sending stopped when the app was closed. Tap Resume to carry on.';
+  }
   if (c.status != CampaignStatus.paused || c.resumeAt == null) return null;
   final r = c.pausedReason ?? '';
   final which = limitLabel(r.endsWith('hourly_limit') ? LimitKind.hourly : LimitKind.daily, email: r.startsWith('email_'));

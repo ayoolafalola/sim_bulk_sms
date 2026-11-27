@@ -12,15 +12,32 @@ class BackgroundJobRequest {
 abstract class BackgroundHost {
   /// Next queued request, or null when the queue is empty.
   Future<BackgroundJobRequest?> takeJob();
-  Future<void> progress({required String title, String? text, int done = 0, int total = 0});
-  Future<void> notifyResult(String title, String text);
+  /// [campaignId]: set while that campaign's texts are going out, so the
+  /// notification offers Pause.
+  Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId});
+  /// [resumeCampaignId]: you paused that campaign, so the notification offers Resume.
+  Future<void> notifyResult(String title, String text, {int? resumeCampaignId});
+  /// Called when Pause is tapped on the sending notification.
+  set onPause(Future<void> Function(int campaignId)? handler);
   Future<bool> scheduleWake(DateTime? at);
   /// Stops the service if nothing new was queued; returns false otherwise.
   Future<bool> finish();
 }
 
 class NativeBackgroundHost implements BackgroundHost {
+  NativeBackgroundHost() {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method != 'pause') throw MissingPluginException(call.method);
+      final id = (call.arguments as Map)['campaignId'] as int?;
+      if (id != null) await _onPause?.call(id);
+    });
+  }
+
   static const _ch = MethodChannel('app.sim_bulk_sms/background_service');
+  Future<void> Function(int campaignId)? _onPause;
+
+  @override
+  set onPause(Future<void> Function(int campaignId)? handler) => _onPause = handler;
 
   @override
   Future<BackgroundJobRequest?> takeJob() async {
@@ -33,12 +50,13 @@ class NativeBackgroundHost implements BackgroundHost {
   }
 
   @override
-  Future<void> progress({required String title, String? text, int done = 0, int total = 0}) =>
-      _ch.invokeMethod('progress', {'title': title, 'text': text, 'done': done, 'total': total});
+  Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId}) =>
+      _ch.invokeMethod(
+          'progress', {'title': title, 'text': text, 'done': done, 'total': total, 'campaignId': campaignId});
 
   @override
-  Future<void> notifyResult(String title, String text) =>
-      _ch.invokeMethod('notifyResult', {'title': title, 'text': text});
+  Future<void> notifyResult(String title, String text, {int? resumeCampaignId}) =>
+      _ch.invokeMethod('notifyResult', {'title': title, 'text': text, 'resumeCampaignId': resumeCampaignId});
 
   @override
   Future<bool> scheduleWake(DateTime? at) async =>

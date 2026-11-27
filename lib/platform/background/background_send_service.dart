@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:send_service_bridge/send_service_bridge.dart';
 
 /// What the phone allows for background sending (Android).
 class BackgroundStatus {
@@ -42,19 +43,24 @@ abstract class BackgroundSendService {
   Future<void> openAppSettings();
 }
 
+/// Starting the service and setting the wake-up work from any engine (the
+/// app screen, or a push handled with the app closed). The settings checklist
+/// needs the app screen.
 class NativeBackgroundSendService implements BackgroundSendService {
   static const _ch = MethodChannel('app.sim_bulk_sms/background');
+  static const _service = MethodChannel(sendServiceChannel);
 
   @override
   Future<bool> startSend(int campaignId, {int? subscriptionId}) async =>
-      await _ch.invokeMethod<bool>('startSend', {'campaignId': campaignId, 'subscriptionId': subscriptionId}) ?? false;
+      await _service.invokeMethod<bool>('startSend', {'campaignId': campaignId, 'subscriptionId': subscriptionId}) ??
+      false;
 
   @override
-  Future<bool> checkNow() async => await _ch.invokeMethod<bool>('checkNow') ?? false;
+  Future<bool> checkNow() async => await _service.invokeMethod<bool>('checkNow') ?? false;
 
   @override
   Future<bool> scheduleWake(DateTime? at) async =>
-      await _ch.invokeMethod<bool>('scheduleWake', {'at': at?.millisecondsSinceEpoch}) ?? false;
+      await _service.invokeMethod<bool>('scheduleWake', {'at': at?.millisecondsSinceEpoch}) ?? false;
 
   @override
   Future<BackgroundStatus> status() async {

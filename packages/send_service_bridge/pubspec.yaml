@@ -1,0 +1,22 @@
+name: send_service_bridge
+description: >-
+  Messages++ only: lets every Flutter engine in the app (the app screen, the
+  send service and the push handler that runs with the app closed) start the
+  Android send service. A plugin, because Flutter registers plugins on every
+  engine, while channels set up in MainActivity exist only on the app screen.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.22.0"
+
+dependencies:
+  flutter: { sdk: flutter }
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: app.sim_bulk_sms.bridge
+        pluginClass: SendServiceBridgePlugin

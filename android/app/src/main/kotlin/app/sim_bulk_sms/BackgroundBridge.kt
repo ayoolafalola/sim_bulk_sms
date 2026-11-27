@@ -14,17 +14,15 @@ import androidx.core.content.ContextCompat
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-/** App-screen side of background sending: start the service, set the wake-up, and the setup checklist. */
+/**
+ * App-screen side of background sending: the setup checklist. Starting the service and setting
+ * the wake-up are served on every engine by the send_service_bridge plugin (see [SendServiceHost]).
+ */
 class BackgroundBridge(private val activity: Activity) : MethodChannel.MethodCallHandler {
     private var pendingNotificationResult: MethodChannel.Result? = null
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
-            // The store build has no send service (removed from its manifest).
-            "startSend" -> result.success(!BuildConfig.STORE_BUILD && SendService.startSend(activity,
-                call.argument<Int>("campaignId")!!, call.argument<Int>("subscriptionId")))
-            "checkNow" -> result.success(!BuildConfig.STORE_BUILD && SendService.startCheck(activity))
-            "scheduleWake" -> result.success(WakeScheduler.schedule(activity, call.argument<Number>("at")?.toLong()))
             "status" -> result.success(mapOf(
                 "notifications" to notificationsOn(),
                 "notificationsConfirmed" to notificationsConfirmed(),

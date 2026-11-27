@@ -5,11 +5,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 
-/** Ongoing "sending" notification for the foreground service, and result notifications. */
+/** Ongoing "sending" notification for the foreground service (with Pause), and result notifications (with Resume after a pause). */
 object Notifications {
     /** True when the user turned off the "Messages" category (new-text notifications) in system settings. */
     fun messagesChannelOff(ctx: Context): Boolean {
@@ -26,6 +27,12 @@ object Notifications {
     private const val CH_MESSAGES = "messages"
     const val EXTRA_THREAD = "openThread"
     const val ONGOING_ID = 4201
+    /** Pause / Resume on the sending and result notifications, handled by [SendService]. */
+    const val ACTION_PAUSE = "app.sim_bulk_sms.PAUSE"
+    const val ACTION_RESUME = "app.sim_bulk_sms.RESUME"
+    const val EXTRA_CAMPAIGN = "campaignId"
+    /** The result notification a Resume tap came from, so it can be dismissed. */
+    const val EXTRA_NOTIFICATION = "notificationId"
     private var nextResultId = 5000
 
     fun ensureChannels(ctx: Context) {
@@ -44,7 +51,8 @@ object Notifications {
         return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    fun ongoing(ctx: Context, title: String, text: String?, done: Int, total: Int): Notification =
+    /** [pauseCampaignId]: that campaign's texts are going out, so offer Pause. */
+    fun ongoing(ctx: Context, title: String, text: String?, done: Int, total: Int, pauseCampaignId: Int? = null): Notification =
         NotificationCompat.Builder(ctx, CH_SENDING)
             .setSmallIcon(R.drawable.ic_stat_messages)
             .setColor(BRAND)
@@ -55,14 +63,28 @@ object Notifications {
             .setProgress(total, done, total == 0)
             .setContentIntent(openApp(ctx))
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .apply {
+                if (pauseCampaignId != null && pauseCampaignId > 0) {
+                    // A plain service start: the service is already running in the foreground.
+                    val i = Intent(ctx, SendService::class.java).setAction(ACTION_PAUSE)
+                        .putExtra(EXTRA_CAMPAIGN, pauseCampaignId)
+                    addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_media_pause, "Pause",
+                        PendingIntent.getService(ctx, pauseCampaignId, i,
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                        .setShowsUserInterface(false)
+                        .build())
+                }
+            }
             .build()
 
-    fun updateOngoing(ctx: Context, title: String, text: String?, done: Int, total: Int) =
-        post(ctx, ONGOING_ID, ongoing(ctx, title, text, done, total))
+    fun updateOngoing(ctx: Context, title: String, text: String?, done: Int, total: Int, pauseCampaignId: Int? = null) =
+        post(ctx, ONGOING_ID, ongoing(ctx, title, text, done, total, pauseCampaignId))
 
-    fun result(ctx: Context, title: String, text: String) {
+    /** [resumeCampaignId]: you paused that campaign, so offer Resume (sends the rest in the background). */
+    fun result(ctx: Context, title: String, text: String, resumeCampaignId: Int? = null) {
         ensureChannels(ctx) // may be called from a receiver before the service ever ran
-        post(ctx, nextResultId++,
+        val id = nextResultId++
+        post(ctx, id,
         NotificationCompat.Builder(ctx, CH_RESULTS)
             .setSmallIcon(R.drawable.ic_stat_messages)
             .setColor(BRAND)
@@ -71,8 +93,23 @@ object Notifications {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setContentIntent(openApp(ctx))
+            .apply {
+                if (resumeCampaignId != null && resumeCampaignId > 0 && !BuildConfig.STORE_BUILD) {
+                    val i = Intent(ctx, SendService::class.java).setAction(ACTION_RESUME)
+                        .putExtra(EXTRA_CAMPAIGN, resumeCampaignId).putExtra(EXTRA_NOTIFICATION, id)
+                    val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                    // Tapping a notification action may start a foreground service from the background.
+                    val pi = if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(ctx, id, i, flags)
+                        else PendingIntent.getService(ctx, id, i, flags)
+                    addAction(NotificationCompat.Action.Builder(android.R.drawable.ic_media_play, "Resume", pi)
+                        .setShowsUserInterface(false)
+                        .build())
+                }
+            }
             .build())
     }
+
+    fun cancelResult(ctx: Context, id: Int) = runCatching { NotificationManagerCompat.from(ctx).cancel(id) }
 
     /** Stable id per conversation, so new texts update one notification. */
     fun messageId(threadId: Long) = 100_000 + (threadId % 1_000_000).toInt()

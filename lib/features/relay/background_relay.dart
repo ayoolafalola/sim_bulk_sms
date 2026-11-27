@@ -18,7 +18,6 @@ import '../campaigns/campaign_composer.dart';
 import '../../platform/background/background_send_service.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/contacts_plus/messages_push_service.dart';
-import 'relay_runner.dart';
 
 /// A push with the app closed.
 ///
@@ -26,10 +25,12 @@ import 'relay_runner.dart';
 /// saved and scheduled here, and the background service re-checks what is
 /// due, so a web campaign sends at its time without opening the app.
 ///
-/// "Texts from the web are waiting" (Android):
-/// claim them and hand them to the background send service, which sends
-/// them like any campaign. On iPhone the texts wait for the member to open
-/// the app and tap Send.
+/// "Texts from the web are waiting" (Android, sent from the browser or the
+/// API): wake the background send service, which claims and sends them like
+/// any campaign. If Android won't start it now (e.g. a normal-priority push in
+/// Doze), nothing is claimed: the texts wait on the server for the service's
+/// next wake-up or for the app to open. On iPhone the texts wait for the
+/// member to open the app and tap Send.
 @pragma('vm:entry-point')
 Future<void> relayBackgroundHandler(RemoteMessage message) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,23 +38,10 @@ Future<void> relayBackgroundHandler(RemoteMessage message) async {
   if (Firebase.apps.isEmpty) await Firebase.initializeApp(options: MessagesFirebaseConfig.options);
   if (message.data['type'] == 'sync') return _syncInBackground();
   if (message.data['type'] != 'relay' || !Platform.isAndroid) return;
-  Database? db;
   try {
-    db = await _openOwnConnection();
-    final runner = RelayRunner(
-      db: db,
-      transport: ContactsRelayTransport(ContactsPlusAuth()),
-      campaigns: CampaignRepository(db),
-    );
-    final service = NativeBackgroundSendService();
-    // New texts, plus any an earlier push claimed but could not start.
-    for (final id in {...await runner.claim(), ...await runner.unstarted()}) {
-      await service.startSend(id);
-    }
+    if (!await NativeBackgroundSendService().checkNow()) debugPrint('Messages++ relay push: send service not started');
   } catch (e) {
     debugPrint('Messages++ relay push failed: $e');
-  } finally {
-    await db?.close();
   }
 }
 

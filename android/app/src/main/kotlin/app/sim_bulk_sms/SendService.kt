@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -25,12 +26,26 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * which uses the same queue, state machine and scheduler as the app screen.
  * Jobs requested while it runs are queued; Dart takes them one at a time and
  * asks to finish when the queue is empty.
+ *
+ * Staying alive: if Android kills the process mid-work, START_REDELIVER_INTENT
+ * restarts the service with the jobs it had been given (START_STICKY's restart,
+ * without losing queued sends), and Dart's start-up carries on with campaigns
+ * that were cut off. If Android won't restart it, the guard alarm
+ * ([WakeScheduler.guard]) or the next reboot does. A stall (no word from Dart
+ * for [STALL_MS]) restarts the engine instead of running forever.
  */
 class SendService : Service() {
     companion object {
         private const val EXTRA_CAMPAIGN = "campaignId"
         private const val EXTRA_SUB = "subscriptionId"
-        private const val MAX_RUN_MS = 3L * 60 * 60 * 1000 // safety stop if Dart never finishes
+        /** No call from Dart for this long: the engine is stuck; stop and start again. */
+        private const val STALL_MS = 30L * 60 * 1000
+        private const val WATCH_EVERY_MS = 60L * 1000
+        /** Wake lock timeout, renewed by the watchdog while Dart is alive. */
+        private const val WAKE_MS = 40L * 60 * 1000
+        /** Guard alarm distance while working, and the retry after a refused or stalled start. */
+        private const val GUARD_MS = 10L * 60 * 1000
+        private const val RETRY_MS = 60L * 1000
 
         @Volatile var isRunning = false
             private set
@@ -54,16 +69,46 @@ class SendService : Service() {
     private var engine: FlutterEngine? = null
     private var sms: SmsBridge? = null
     private var wakeLock: PowerManager.WakeLock? = null
-    private val watchdog = Runnable { Log.w("SimBulkSms", "SendService watchdog stop"); shutdown() }
+    /** Dart's side of "app.sim_bulk_sms/background_service", for passing on Pause taps. */
+    private var control: MethodChannel? = null
+    /** Campaigns whose Pause was tapped: no second Pause button until they stop. */
+    private val pausing = mutableSetOf<Int>()
+    private var lastActivity = 0L // elapsedRealtime of Dart's last call
+    private var lastGuard = 0L
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (SystemClock.elapsedRealtime() - lastActivity > STALL_MS) {
+                Log.w("SimBulkSms", "SendService stalled: restarting")
+                shutdown(clean = false)
+                return
+            }
+            wakeLock?.acquire(WAKE_MS) // not reference counted: moves the timeout forward
+            main.postDelayed(this, WATCH_EVERY_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == Notifications.ACTION_PAUSE) return pause(intent, startId)
+        // Resume from a result notification: an ordinary send job (below); that notification goes.
+        intent?.getIntExtra(Notifications.EXTRA_NOTIFICATION, -1)?.takeIf { it >= 0 }
+            ?.let { Notifications.cancelResult(this, it) }
         Notifications.ensureChannels(this)
-        ServiceCompat.startForeground(this, Notifications.ONGOING_ID,
-            Notifications.ongoing(this, getString(R.string.app_name), "Preparing to send…", 0, 0),
-            if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        try {
+            ServiceCompat.startForeground(this, Notifications.ONGOING_ID,
+                Notifications.ongoing(this, getString(R.string.app_name), "Preparing to send…", 0, 0),
+                if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
+        } catch (e: Exception) {
+            // Android 12+ may refuse when restarting after the process was killed in the background.
+            // An exact alarm is allowed to start it: try again shortly.
+            Log.w("SimBulkSms", "SendService could not go foreground: ${e.javaClass.simpleName}")
+            WakeScheduler.guard(this, System.currentTimeMillis() + RETRY_MS)
+            if (engine == null) stopSelf()
+            return START_NOT_STICKY
+        }
         isRunning = true
+        WakeScheduler.setBusy(this, true)
         val cid = intent?.getIntExtra(EXTRA_CAMPAIGN, -1) ?: -1
         jobs.add(if (cid > 0) {
             val sub = intent?.getIntExtra(EXTRA_SUB, -1) ?: -1
@@ -72,13 +117,50 @@ class SendService : Service() {
             mapOf("check" to true)
         })
         if (engine == null) startEngine()
+        touch()
+        return START_REDELIVER_INTENT
+    }
+
+    /**
+     * Pause tapped on the sending notification: Dart pauses the campaign (as the app's Pause button
+     * does), and the sender stops after the current message. Never queued or redelivered: a tap
+     * after the service has gone does nothing.
+     */
+    private fun pause(intent: Intent, startId: Int): Int {
+        val id = intent.getIntExtra(Notifications.EXTRA_CAMPAIGN, -1)
+        val ch = control
+        if (engine == null || ch == null || id <= 0) {
+            if (engine == null) stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        pausing.add(id)
+        ch.invokeMethod("pause", mapOf("campaignId" to id))
+        Notifications.updateOngoing(this, lastTitle, "Pausing after this message…", lastDone, lastTotal)
         return START_NOT_STICKY
+    }
+
+    private var lastTitle = ""
+    private var lastDone = 0
+    private var lastTotal = 0
+
+    /** Dart is alive: reset the stall clock and move the guard alarm forward (at most once a minute). */
+    private fun touch() {
+        lastActivity = SystemClock.elapsedRealtime()
+        val now = System.currentTimeMillis()
+        if (now - lastGuard > RETRY_MS) {
+            lastGuard = now
+            WakeScheduler.guard(this, now + GUARD_MS)
+        }
     }
 
     private fun startEngine() {
         wakeLock = getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SimBulkSms:send").apply { acquire(MAX_RUN_MS) }
-        main.postDelayed(watchdog, MAX_RUN_MS)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SimBulkSms:send").apply {
+                setReferenceCounted(false)
+                acquire(WAKE_MS)
+            }
+        lastActivity = SystemClock.elapsedRealtime()
+        main.postDelayed(watchdog, WATCH_EVERY_MS)
 
         val loader = FlutterInjector.instance().flutterLoader()
         loader.startInitialization(applicationContext)
@@ -89,20 +171,36 @@ class SendService : Service() {
         sms = b
         MethodChannel(messenger, "app.sim_bulk_sms/sms_methods").setMethodCallHandler(b)
         EventChannel(messenger, "app.sim_bulk_sms/sms_events").setStreamHandler(b)
-        MethodChannel(messenger, "app.sim_bulk_sms/background_service").setMethodCallHandler { call, result ->
+        val ch = MethodChannel(messenger, "app.sim_bulk_sms/background_service")
+        control = ch
+        ch.setMethodCallHandler { call, result ->
+            touch()
             when (call.method) {
                 "takeJob" -> result.success(jobs.poll())
                 "progress" -> {
-                    Notifications.updateOngoing(this, call.argument<String>("title") ?: getString(R.string.app_name),
-                        call.argument<String>("text"), call.argument<Int>("done") ?: 0, call.argument<Int>("total") ?: 0)
+                    lastTitle = call.argument<String>("title") ?: getString(R.string.app_name)
+                    lastDone = call.argument<Int>("done") ?: 0
+                    lastTotal = call.argument<Int>("total") ?: 0
+                    val cid = call.argument<Int>("campaignId")
+                    if (cid == null) pausing.clear() // that send has stopped (or not started)
+                    if (cid != null && cid in pausing) {
+                        Notifications.updateOngoing(this, lastTitle, "Pausing after this message…", lastDone, lastTotal)
+                    } else {
+                        Notifications.updateOngoing(this, lastTitle, call.argument<String>("text"), lastDone, lastTotal, cid)
+                    }
                     result.success(null)
                 }
                 "notifyResult" -> {
-                    Notifications.result(this, call.argument<String>("title") ?: getString(R.string.app_name), call.argument<String>("text") ?: "")
+                    Notifications.result(this, call.argument<String>("title") ?: getString(R.string.app_name),
+                        call.argument<String>("text") ?: "", call.argument<Int>("resumeCampaignId"))
                     result.success(null)
                 }
                 "scheduleWake" -> result.success(WakeScheduler.schedule(this, call.argument<Number>("at")?.toLong()))
-                "finish" -> if (jobs.isEmpty()) { result.success(true); main.post { shutdown() } } else result.success(false)
+                "finish" -> if (jobs.isEmpty()) {
+                    result.success(true)
+                    // A job can still arrive before this runs: then start a fresh engine for it.
+                    main.post { if (jobs.isEmpty()) shutdown(clean = true) else restartEngine() }
+                } else result.success(false)
                 else -> result.notImplemented()
             }
         }
@@ -111,18 +209,41 @@ class SendService : Service() {
             loader.findAppBundlePath(), "package:sim_bulk_sms/background/background_main.dart", "backgroundMain"))
     }
 
-    private fun shutdown() {
+    /** Dart has stopped (it was told to finish), but new jobs came in: run them in a new engine. */
+    private fun restartEngine() {
         main.removeCallbacks(watchdog)
         sms?.dispose(); sms = null
+        control = null; pausing.clear()
+        engine?.destroy(); engine = null
+        wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
+        startEngine()
+    }
+
+    /**
+     * [clean]: Dart finished its queue, so the safety net comes off. Otherwise (stalled, or
+     * stopped by the system while working) the guard alarm starts it again shortly, and Dart's
+     * start-up carries on with what was cut off.
+     */
+    private fun shutdown(clean: Boolean) {
+        main.removeCallbacks(watchdog)
+        sms?.dispose(); sms = null
+        control = null; pausing.clear()
         engine?.destroy(); engine = null
         wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
         isRunning = false
+        if (clean) {
+            WakeScheduler.cancelGuard(this)
+            WakeScheduler.setBusy(this, false)
+        } else {
+            WakeScheduler.guard(this, System.currentTimeMillis() + RETRY_MS)
+        }
+        jobs.clear()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy() {
-        if (engine != null) shutdown()
+        if (engine != null) shutdown(clean = false)
         isRunning = false
         super.onDestroy()
     }

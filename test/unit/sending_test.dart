@@ -250,6 +250,7 @@ void main() {
       // --- app killed here; next launch: ---
       expect(await attempts.recoverInterrupted(), 1);
       expect((await campaigns.get(id))!.status, CampaignStatus.paused);
+      expect((await campaigns.get(id))!.pausedReason, 'interrupted');
       await orch.runAndroid(id);
       expect(sms.sentTo, ['+1002']); // only the untouched recipient
       expect((await campaigns.recipients(id)).first.status, RecipientStatus.unknown);

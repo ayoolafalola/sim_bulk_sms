@@ -55,9 +55,24 @@ class FakeHost implements BackgroundHost {
   List<BackgroundJobRequest> lateJobs = [];
   int finishes = 0;
   @override Future<BackgroundJobRequest?> takeJob() async => queue.isEmpty ? null : queue.removeAt(0);
-  @override Future<void> progress({required String title, String? text, int done = 0, int total = 0}) async =>
-      progressLog.add('$title: $text');
-  @override Future<void> notifyResult(String title, String text) async => results.add('$title — $text');
+  /// Campaign ids offered for Pause, one per progress update (null: no Pause button).
+  final pauseOffers = <int?>[];
+  /// Campaign ids offered for Resume, one per result.
+  final resumeOffers = <int?>[];
+  Future<void> Function(int campaignId)? pauseHandler;
+  /// Pause tapped on the notification.
+  Future<void> tapPause(int campaignId) => pauseHandler!(campaignId);
+  @override set onPause(Future<void> Function(int campaignId)? handler) => pauseHandler = handler;
+  @override
+  Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId}) async {
+    progressLog.add('$title: $text');
+    pauseOffers.add(campaignId);
+  }
+  @override
+  Future<void> notifyResult(String title, String text, {int? resumeCampaignId}) async {
+    results.add('$title — $text');
+    resumeOffers.add(resumeCampaignId);
+  }
   @override Future<bool> scheduleWake(DateTime? at) async { wakes.add(at); return true; }
   @override
   Future<bool> finish() async {
@@ -141,6 +156,133 @@ void main() {
     expect(sms.sentTo, hasLength(2));
     expect(reports, 3, reason: 'after sending, after delivery reports, before finishing');
     expect(host.finishes, 1);
+  });
+
+  test('campaign cut off mid-send (process killed): the restarted service carries on, no duplicates', () async {
+    final id = await campaign(3);
+    final attempts = AttemptRepository(db);
+    final first = (await attempts.nextPending(id))!;
+    final a = await attempts.beginAttempt(first.id, 'android');
+    await attempts.applyResult(a, RecipientStatus.submitted);
+    await attempts.markRunning(id);
+    // --- process killed; the service restarts (START_REDELIVER_INTENT) ---
+    await attempts.recoverInterrupted();
+    final paused = (await campaigns.get(id))!;
+    expect(paused.status, CampaignStatus.paused);
+    expect(paused.pausedReason, 'interrupted');
+    expect(await campaigns.interrupted(), [id]);
+    host.queue.add(const BackgroundJobRequest.check());
+    await job().run();
+    expect(sms.sentTo, ['+102', '+103'], reason: 'only the untouched recipients');
+    expect(await campaigns.statusCounts(id), {RecipientStatus.unknown: 1, RecipientStatus.delivered: 2});
+    expect(await campaigns.interrupted(), isEmpty);
+  });
+
+  test('a campaign you paused yourself is not resumed', () async {
+    final id = await campaign(2);
+    await AttemptRepository(db).markRunning(id);
+    await campaigns.requestPause(id);
+    await AttemptRepository(db).recoverInterrupted();
+    host.queue.add(const BackgroundJobRequest.check());
+    await job().run();
+    expect(sms.sentTo, isEmpty);
+    expect((await campaigns.get(id))!.pausedReason, 'user');
+  });
+
+  test('interrupted campaign that cannot send now stays paused for you, without retrying every wake-up', () async {
+    final id = await campaign(2);
+    await AttemptRepository(db).markRunning(id);
+    await AttemptRepository(db).recoverInterrupted();
+    sms.caps = androidNoPermission;
+    host.queue.add(const BackgroundJobRequest.check());
+    await job().run();
+    expect(sms.sentTo, isEmpty);
+    expect((await campaigns.get(id))!.status, CampaignStatus.paused);
+    expect(await campaigns.interrupted(), isEmpty);
+    expect(host.results.single, startsWith('Reminder was not sent'));
+  });
+
+  BackgroundJob relayJob(Future<List<int>> Function() claim) => BackgroundJob(
+        host: host, sms: sms, orchestrator: orch, campaigns: campaigns, schedules: schedules,
+        runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
+        clock: () => now,
+        sleep: (d) async { now = now.add(d); await Future<void>.delayed(Duration.zero); },
+        claimRelay: claim,
+      );
+
+  test('every wake-up claims texts from the browser or API and sends them', () async {
+    final id = await campaign(2);
+    var claims = 0;
+    host.queue.add(const BackgroundJobRequest.check());
+    await relayJob(() async {
+      claims++;
+      return [id];
+    }).run();
+    expect(claims, 1);
+    expect(sms.sentTo, hasLength(2));
+    expect((await campaigns.get(id))!.status, CampaignStatus.completed);
+  });
+
+  test('relay: a campaign asked for twice (push and wake-up) is sent once, quietly', () async {
+    final id = await campaign(2);
+    host.queue.addAll([BackgroundJobRequest.send(id), const BackgroundJobRequest.check()]);
+    await relayJob(() async => [id]).run();
+    expect(sms.sentTo, hasLength(2));
+    expect(host.results, ['Reminder finished — 2 delivered']);
+  });
+
+  test('relay: nothing claimed when this phone cannot send texts by itself, or when offline', () async {
+    sms.caps = androidNoPermission;
+    var claims = 0;
+    host.queue.add(const BackgroundJobRequest.check());
+    await relayJob(() async {
+      claims++;
+      return const [];
+    }).run();
+    expect(claims, 0, reason: 'the texts wait on the server instead');
+    sms.caps = androidOk;
+    host.queue.add(const BackgroundJobRequest.check());
+    await relayJob(() async => throw StateError('offline')).run();
+    expect(host.results, isEmpty);
+  });
+
+  test('Pause on the notification: offered while sending, stops after the current message, offers Resume', () async {
+    final id = await campaign(3);
+    var sends = 0;
+    final o = SendOrchestrator(sms: sms, attempts: AttemptRepository(db), campaigns: campaigns, sleep: (_) async {
+      // Let the progress ticker run while texts are going out.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      if (++sends == 1) await host.tapPause(id);
+    });
+    host.queue.add(BackgroundJobRequest.send(id));
+    await BackgroundJob(
+      host: host, sms: sms, orchestrator: o, campaigns: campaigns, schedules: schedules,
+      runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
+      clock: () => now,
+      sleep: (d) async { now = now.add(d); await Future<void>.delayed(Duration.zero); },
+      progressEvery: const Duration(milliseconds: 5),
+    ).run();
+    await o.dispose();
+    expect(host.pauseOffers, contains(id), reason: 'Pause shown while sending');
+    expect(host.pauseOffers.first, isNull, reason: 'not while starting');
+    expect(host.pauseOffers.last, isNull, reason: 'not while waiting for delivery reports');
+    expect(sms.sentTo, hasLength(1));
+    final c = (await campaigns.get(id))!;
+    expect(c.status, CampaignStatus.paused);
+    expect(c.pausedReason, 'user');
+    expect((await campaigns.statusCounts(id))[RecipientStatus.pending], 2);
+    expect(host.results.single, startsWith('Reminder paused'));
+    expect(host.resumeOffers.single, id);
+
+    // A later wake-up leaves it paused; Resume on the notification sends the rest.
+    host.queue.add(const BackgroundJobRequest.check());
+    await job().run();
+    expect(sms.sentTo, hasLength(1));
+    host.queue.add(BackgroundJobRequest.send(id)); // what Resume asks the service for
+    await job().run();
+    expect(sms.sentTo, hasLength(3));
+    expect((await campaigns.get(id))!.status, CampaignStatus.completed);
+    expect(host.resumeOffers.last, isNull, reason: 'finished: nothing to resume');
   });
 
   test('check job: runs a due weekly schedule with the current members', () async {

@@ -31,7 +31,8 @@ Future<void> backgroundMain() async {
     final db = await openAppDatabase(databaseFactory, p.join(await getDatabasesPath(), 'sim_bulk_sms.db'));
     final attempts = AttemptRepository(db);
     // The service is the only Android sender and has just started, so anything
-    // still in flight belongs to a process that died: mark it unknown.
+    // still in flight belongs to a process that died: mark it unknown. The
+    // campaigns it cut off are carried on by the job below.
     await attempts.recoverInterrupted();
     final campaigns = CampaignRepository(db);
     final schedules = ScheduleRepository(db);
@@ -45,6 +46,7 @@ Future<void> backgroundMain() async {
       chats: ContactsChatSender(ContactsChatService(ContactsPlusAuth())),
       chatFirstEnabled: settings.chatFirst,
     )..start();
+    RelayRunner relay() => RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
     final composer = CampaignComposer(
         contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns, proStatus: settings.loadPro,
         sharedValues: () => contactsPlusSharedValues(ContactsPlusAuth()));
@@ -53,8 +55,11 @@ Future<void> backgroundMain() async {
       runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer, proStatus: settings.loadPro),
       birthdays: BirthdayRunner(db: db, settings: settings, contacts: ContactRepository(db), groups: GroupRepository(db),
           campaigns: campaigns),
-      reportRelay: () => RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns)
-          .reportResults(),
+      reportRelay: () => relay().reportResults(),
+      claimRelay: () async {
+        final r = relay();
+        return {...await r.claim(), ...await r.unstarted()}.toList();
+      },
     ).run();
   } catch (e, st) {
     debugPrint('Background sending failed: $e\n$st');

@@ -109,7 +109,10 @@ class AttemptRepository {
       });
 
   /// Run at app start. Anything in flight has an uncertain outcome -> `unknown`
-  /// (never auto-retried). Running campaigns are paused so the user decides.
+  /// (never auto-retried). Campaigns that were sending are paused as
+  /// `interrupted`: on Android the send service carries on with their
+  /// untouched (`pending`) recipients by itself. Campaigns that were waiting
+  /// for you are paused so you decide.
   /// Returns the number of recipients moved to `unknown`.
   Future<int> recoverInterrupted() => _db.transaction((txn) async {
         final now = _now();
@@ -120,8 +123,11 @@ class AttemptRepository {
             "UPDATE campaign_recipients SET status='unknown', last_error_code='interrupted', updated_at=? "
             "WHERE status IN $_inFlight", [now]);
         await txn.rawUpdate(
-            "UPDATE campaigns SET status='paused', updated_at=? WHERE status IN ('running','awaiting_user_action')",
+            "UPDATE campaigns SET status='paused', paused_reason='interrupted', resume_at=NULL, updated_at=? "
+            "WHERE status = 'running'",
             [now]);
+        await txn.rawUpdate(
+            "UPDATE campaigns SET status='paused', updated_at=? WHERE status = 'awaiting_user_action'", [now]);
         return n;
       });
 

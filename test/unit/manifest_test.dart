@@ -26,6 +26,8 @@ void main() {
       expect(declares(main, p), true, reason: '$p missing from the main manifest');
     }
     expect(main, contains('android:name=".SendService"'));
+    // Registers the send_service_bridge host before any engine (e.g. a closed-app push) starts.
+    expect(main, contains('android:name=".MessagesApplication"'));
     // Release builds only get INTERNET when the main manifest asks (campaign emails).
     expect(declares(main, 'INTERNET'), true);
   });

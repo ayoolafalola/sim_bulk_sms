@@ -1,0 +1,21 @@
+// Java only, so it needs no Kotlin plugin. The Android Gradle plugin comes
+// from the app's build (settings.gradle.kts), and the Flutter plugin loader
+// adds the Flutter embedding dependency.
+group = "app.sim_bulk_sms.bridge"
+version = "1.0"
+
+apply plugin: "com.android.library"
+
+android {
+    namespace = "app.sim_bulk_sms.bridge"
+    compileSdk = 36
+
+    defaultConfig {
+        minSdk = 21
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}

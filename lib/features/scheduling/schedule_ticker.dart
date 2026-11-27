@@ -137,6 +137,8 @@ class _ScheduleTickerState extends ConsumerState<ScheduleTicker> with WidgetsBin
         final now = DateTime.now();
         final due = (await ref.read(scheduleRepositoryProvider).due(now)).isNotEmpty ||
             (await ref.read(campaignRepositoryProvider).dueResumes(now)).isNotEmpty ||
+            // Cut off mid-send last time (app killed, phone restarted): carry on.
+            (await ref.read(campaignRepositoryProvider).interrupted()).isNotEmpty ||
             await ref.read(birthdayRunnerProvider).isDue(now);
         if (due && !(await bg.status()).serviceRunning) {
           await bg.checkNow();

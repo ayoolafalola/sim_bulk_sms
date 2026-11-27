@@ -43,8 +43,11 @@ class FakeHost implements BackgroundHost {
   final results = <String>[];
   final wakes = <DateTime?>[];
   @override Future<BackgroundJobRequest?> takeJob() async => queue.isEmpty ? null : queue.removeAt(0);
-  @override Future<void> progress({required String title, String? text, int done = 0, int total = 0}) async {}
-  @override Future<void> notifyResult(String title, String text) async => results.add('$title — $text');
+  @override
+  Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId}) async {}
+  @override
+  Future<void> notifyResult(String title, String text, {int? resumeCampaignId}) async => results.add('$title — $text');
+  @override set onPause(Future<void> Function(int campaignId)? handler) {}
   @override Future<bool> scheduleWake(DateTime? at) async { wakes.add(at); return true; }
   @override Future<bool> finish() async => true;
 }

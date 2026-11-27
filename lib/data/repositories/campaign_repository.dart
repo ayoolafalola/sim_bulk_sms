@@ -174,6 +174,19 @@ class CampaignRepository {
           r['id'] as int,
       ];
 
+  /// Campaigns stopped mid-send because the app or phone shut down (see
+  /// `AttemptRepository.recoverInterrupted`), oldest first.
+  Future<List<int>> interrupted() async => [
+        for (final r in await _db.query('campaigns', columns: ['id'],
+            where: "status = 'paused' AND paused_reason = 'interrupted'", orderBy: 'id'))
+          r['id'] as int,
+      ];
+
+  /// Takes a campaign off the automatic-resume list (just before resuming it):
+  /// if it then can't send, it stays paused for you to decide.
+  Future<void> clearInterrupted(int id) => _db.update('campaigns', {'paused_reason': null, 'updated_at': _now()},
+      where: "id = ? AND paused_reason = 'interrupted'", whereArgs: [id]);
+
   /// Earliest automatic resume, if any campaign is waiting on a limit.
   Future<DateTime?> nextResume() async {
     final rows = await _db.rawQuery(
