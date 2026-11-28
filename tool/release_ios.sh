@@ -15,8 +15,9 @@
 # Contacts++ API and the Messages++ Firebase app). Key: ASC_KEY_ID / ASC_ISSUER_ID /
 # ASC_KEY_PATH (defaults: Comeriver's key in ~/keys). Logs: build/deploy-logs/.
 # Submitting for review stays a deliberate step in App Store Connect.
-# Checks for 15 GB of free disk first (freeing rebuildable files if needed) and clears
-# the build caches when it ends; signed releases, the .ipa and debug info are kept.
+# Checks for 15 GB of free disk first, freeing rebuildable files only when that
+# space is unavailable. Build caches are kept for subsequent development and
+# release builds.
 set -euo pipefail
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 
@@ -51,8 +52,7 @@ fail() { echo "iOS release failed: $*" >&2; echo "Full log: $LOG" >&2; exit 1; }
 step() { echo "▸ $*"; }
 
 source "$ROOT/tool/disk.sh"
-disk_ensure 15 "$ROOT" || fail "Not enough free disk space for an iOS archive."
-disk_cleanup_on_exit ios "$ROOT"
+disk_ensure 15 ios "$ROOT" || fail "Not enough free disk space for an iOS archive."
 
 [[ -f "$ASC_KEY_PATH" ]] || fail "App Store Connect key not found at $ASC_KEY_PATH."
 [[ -f "$CONFIG" ]] || fail "Missing $CONFIG: copy config/production.example.json and fill in the Messages++ Firebase app."

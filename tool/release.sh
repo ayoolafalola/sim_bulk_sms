@@ -12,8 +12,7 @@
 #      processing, then fills the listing and attaches the build to the
 #      App Store version.
 #   6. Website: messages.comeriver.com (landing page, web app, developer guide).
-#   7. Clears the build caches (signed releases, logs and crash-report debug
-#      info are kept), also after a failure.
+#   7. Keeps build caches warm for the next development or release build.
 #
 # "What's new" for both stores comes from RELEASE_NOTES.txt when it exists.
 # Submitting the iOS version for review stays a click in App Store Connect.
@@ -49,7 +48,6 @@ done_parts=()
 notify() { osascript -e "display notification \"$2\" with title \"Messages++ release\" subtitle \"$1\"" >/dev/null 2>&1 || true; }
 finish() {
   local status=$?
-  disk_cleanup ios,android "$ROOT" || true
   if (( status != 0 )); then
     echo
     echo "✗ Release stopped. Already done: ${done_parts[*]:-nothing}."
@@ -62,7 +60,11 @@ trap finish EXIT
 need=1
 (( android )) && need=8
 (( ios )) && need=15
-disk_ensure "$need" "$ROOT"
+kinds=none
+(( android )) && kinds=android
+(( ios && android )) && kinds=ios,android
+(( ios && ! android )) && kinds=ios
+disk_ensure "$need" "$kinds" "$ROOT"
 
 if (( checks )); then
   echo "▸ Analyzing and testing"

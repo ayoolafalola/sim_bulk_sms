@@ -12,8 +12,9 @@
 #   --upload[=TRACK]   upload to Google Play: internal (default), alpha, beta or production
 #   --notes=TEXT       "What's new" for Play (default: RELEASE_NOTES.txt, if there is one)
 #
-# Checks for 8 GB of free disk first (freeing rebuildable files if needed) and clears
-# the build caches when it ends; signed releases and debug info are kept (tool/disk.sh).
+# Checks for 8 GB of free disk first, freeing rebuildable files only when that
+# space is unavailable. Build caches are kept for subsequent development and
+# release builds (tool/disk.sh).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -56,8 +57,7 @@ echo "Version: $current -> $next"
 $BUMP_ONLY && exit 0
 
 [[ -f android/key.properties ]] || { echo "android/key.properties is missing: the bundle would be signed with the debug key."; exit 1; }
-disk_ensure 8 "$ROOT"
-disk_cleanup_on_exit android "$ROOT"
+disk_ensure 8 android "$ROOT"
 
 out="build/releases/$next"
 mkdir -p "$out"

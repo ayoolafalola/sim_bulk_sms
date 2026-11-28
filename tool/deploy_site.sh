@@ -16,7 +16,7 @@ SSH=(ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
   -o ControlMaster=auto -o "ControlPath=/tmp/messages-ssh-%C" -o ControlPersist=60)
 
 source "$ROOT/tool/disk.sh"
-disk_ensure 1 || exit 1
+disk_ensure 1 none || exit 1
 
 if [[ "${1:-}" == "--dry-run" ]]; then
   (cd "$ROOT/site" && find . -type f ! -name .DS_Store | sort)
