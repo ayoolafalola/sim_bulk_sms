@@ -185,6 +185,13 @@ class BackgroundJob {
     await host.progress(title: title, text: 'Waiting for delivery reports…', done: c.recipientCount, total: c.recipientCount);
     await _awaitCallbacks(campaignId);
     await _reportRelay();
+    // Texts from Contacts++ added to this campaign while it was finishing:
+    // send them too (the claim leaves a sending campaign to this loop).
+    if (hit == null && (await campaigns.get(campaignId))?.status == CampaignStatus.running &&
+        (await campaigns.pendingByChannel(campaignId)).sms > 0) {
+      await campaigns.setStatus(campaignId, CampaignStatus.ready);
+      return _send(campaignId, subscriptionId: subscriptionId);
+    }
     final limit = hit == null
         ? ''
         : '${limitLabel(hit.kind, email: hit.email)} reached. Resumes automatically at ${formatWhen(hit.resumeAt, now: _clock())}. ';

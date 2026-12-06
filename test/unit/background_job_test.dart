@@ -5,6 +5,7 @@ import 'package:sim_bulk_sms/background/background_job.dart';
 import 'package:sim_bulk_sms/data/database/app_database.dart';
 import 'package:sim_bulk_sms/data/repositories/attempt_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/campaign_repository.dart';
+import 'package:sim_bulk_sms/domain/services/campaign_planner.dart';
 import 'package:sim_bulk_sms/data/repositories/contact_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/group_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/schedule_repository.dart';
@@ -221,6 +222,28 @@ void main() {
     expect(claims, 1);
     expect(sms.sentTo, hasLength(2));
     expect((await campaigns.get(id))!.status, CampaignStatus.completed);
+  });
+
+  test('relay: texts added to a campaign while it was finishing are sent too', () async {
+    final id = await campaign(1);
+    sms.callbacks = false; // it waits for delivery reports, still "running"
+    var added = false;
+    host.queue.add(BackgroundJobRequest.send(id));
+    await BackgroundJob(
+      host: host, sms: sms, orchestrator: orch, campaigns: campaigns, schedules: schedules,
+      runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
+      clock: () => now,
+      sleep: (d) async {
+        if (!added) {
+          added = true;
+          await campaigns.appendRecipients(id, [const SnapshotRecipient(name: 'Late', phoneE164: '+2348035555555', renderedMessage: 'Hi')]);
+        }
+        now = now.add(d);
+        await Future<void>.delayed(Duration.zero);
+      },
+    ).run();
+    expect(sms.sentTo, hasLength(2));
+    expect(sms.sentTo.last, '+2348035555555');
   });
 
   test('relay: a campaign asked for twice (push and wake-up) is sent once, quietly', () async {

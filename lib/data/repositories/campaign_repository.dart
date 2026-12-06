@@ -148,6 +148,42 @@ class CampaignRepository {
             where: 'id = ?', whereArgs: [campaignId]);
       });
 
+  /// Adds recipients to a campaign that already has some (the day's texts
+  /// from Contacts++ go into one campaign). A finished campaign becomes
+  /// ready again so the new ones are sent; one that is ready, running, paused
+  /// or waiting for you keeps its status and sends them in turn. Returns the
+  /// new rows' ids, in order.
+  Future<List<int>> appendRecipients(int campaignId, List<SnapshotRecipient> recipients) =>
+      _db.transaction((txn) async {
+        final now = _now();
+        final ids = <int>[];
+        for (final r in recipients) {
+          ids.add(await txn.insert('campaign_recipients', {
+            'campaign_id': campaignId, 'contact_id': r.contactId,
+            'recipient_name_snapshot': r.name, 'phone_number_snapshot': r.phoneE164,
+            'rendered_message': r.renderedMessage, 'status': 'pending', 'attempt_count': 0,
+            'created_at': now, 'updated_at': now,
+            'channel': r.channel == MessageChannel.email ? 'email' : 'sms',
+            'email_snapshot': r.email, 'rendered_subject': r.subject,
+          }));
+        }
+        await txn.rawUpdate(
+            "UPDATE campaigns SET recipient_count = recipient_count + ?, updated_at = ?, "
+            "status = CASE WHEN status IN ('completed','partially_completed','failed') THEN 'ready' ELSE status END, "
+            "completed_at = CASE WHEN status IN ('completed','partially_completed','failed') THEN NULL ELSE completed_at END "
+            "WHERE id = ?",
+            [recipients.length, now, campaignId]);
+        return ids;
+      });
+
+  /// Comeriver's own texts relayed from Contacts++ go without the signature
+  /// (set only for batches Contacts++ marks so).
+  Future<void> setSignatureOff(int campaignId) =>
+      _db.update('campaigns', {'signature_off': 1, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
+
+  Future<bool> signatureOff(int campaignId) async =>
+      (Sqflite.firstIntValue(await _db.rawQuery('SELECT signature_off FROM campaigns WHERE id = ?', [campaignId])) ?? 0) == 1;
+
   Future<void> setStatus(int id, CampaignStatus s) => _db.update('campaigns',
       {'status': _campaignToDb[s], 'updated_at': _now()}, where: 'id = ?', whereArgs: [id]);
 

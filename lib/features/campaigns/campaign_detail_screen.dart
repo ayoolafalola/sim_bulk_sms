@@ -177,24 +177,30 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       return;
     }
     if (caps.platform == SmsPlatform.android && caps.canSendDirectly) {
-      final signature = await ref.read(settingsRepositoryProvider).signature();
+      final signature = await ref.read(campaignRepositoryProvider).signatureOff(_id)
+          ? null
+          : await ref.read(settingsRepositoryProvider).signature();
       final est = estimateCampaign([for (final r in pending) withSignature(r.renderedMessage, signature)]);
       int? subscriptionId;
+      var sims = 1;
       if (caps.canSelectSim) {
         final subs = await ref.read(smsServiceProvider).getAvailableSubscriptions();
+        final allSims = (await ref.read(settingsRepositoryProvider).load()).useAllSims;
         if (!mounted) return;
-        if (subs.length > 1) {
+        if (subs.length > 1 && allSims) {
+          sims = subs.length; // Send settings › All SIMs: no choice to make
+        } else if (subs.length > 1) {
           subscriptionId = await _pickSim(subs);
           if (subscriptionId == null) return;
         } else if (subs.length == 1) {
           subscriptionId = subs.single.id;
         }
       }
-      final timing = await _timingText(pending.length);
+      final timing = await _timingText(pending.length, sims: sims);
       if (!mounted) return;
       if (!await _confirm(
           c.status == CampaignStatus.paused ? 'Resume sending?' : 'Send now?',
-          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through your SIM'
+          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through ${sims > 1 ? 'your $sims SIMs in turn' : 'your SIM'}'
               '${emails > 0 ? ' and $emails ${emails == 1 ? 'email' : 'emails'}' : ''}. '
               '$timing\n\nYour carrier charges apply. You can pause at any time.',
           'Send')) {
@@ -386,8 +392,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   }
 
   /// "Takes about 23 min. With your hourly limit it finishes around 16:40."
-  Future<String> _timingText(int messages) async {
-    final cfg = await ref.read(settingsRepositoryProvider).load();
+  Future<String> _timingText(int messages, {int sims = 1}) async {
+    final cfg = (await ref.read(settingsRepositoryProvider).load()).forSims(sims);
     final now = DateTime.now();
     final sent = await ref.read(attemptRepositoryProvider).sendTimesSince(now.subtract(const Duration(hours: 24)));
     final hit = checkLimits(sent: sent, now: now, settings: cfg);

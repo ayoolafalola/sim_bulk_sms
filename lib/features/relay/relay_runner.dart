@@ -19,9 +19,12 @@ class RelayJob {
 }
 
 class RelayBatch {
-  const RelayBatch({required this.id, required this.jobs, this.name, this.source = 'web'});
+  const RelayBatch({required this.id, required this.jobs, this.name, this.source = 'web', this.signature = true});
   final String id, source;
   final String? name;
+  /// False only for Comeriver's own texts (receipts, invitations, codes from
+  /// its business phone), which go without the free app's signature.
+  final bool signature;
   final List<RelayJob> jobs;
 }
 
@@ -42,6 +45,7 @@ class ContactsRelayTransport implements RelayTransport {
           id: '${b['batch_id']}',
           name: b['name'] as String?,
           source: '${b['source'] ?? 'web'}',
+          signature: b['signature'] != false,
           jobs: [
             for (final j in (b['jobs'] as List).cast<Map>())
               RelayJob(id: '${j['id']}', to: '${j['to']}', body: '${j['body']}', name: j['name'] as String?),
@@ -60,8 +64,9 @@ class ContactsRelayTransport implements RelayTransport {
 
 /// Texts written on the web, sent from this phone.
 ///
-/// Each claimed batch becomes an ordinary campaign ("From the web · …"), so
-/// it goes through the same pipeline as a campaign made here: Contacts++
+/// Claimed texts become an ordinary campaign ("From the web · …"; one per
+/// kind a day, since Contacts++ queues its texts one at a time), so they go
+/// through the same pipeline as a campaign made here: Contacts++
 /// chats first, then the SIM, with the send limits, delays and opt-out list.
 /// Opted-out numbers are never texted and are reported as `opted_out`.
 class RelayRunner {
@@ -111,25 +116,39 @@ class RelayRunner {
         'contacts' => 'Contacts++',
         _ => 'From the web',
       };
-      final id = await campaigns.createDraft(
-        name: batch.name == null || batch.name!.trim().isEmpty ? label : '$label · ${batch.name}',
-        template: keep.first.body,
-        platform: _platform(),
-      );
-      await campaigns.saveSnapshot(id, [
+      final name = batch.name == null || batch.name!.trim().isEmpty ? label : '$label · ${batch.name!.trim()}';
+      final recipients = [
         for (final j in keep) SnapshotRecipient(name: j.name ?? j.to, phoneE164: j.to, renderedMessage: j.body),
-      ]);
-      // Link each job to its campaign row (saveSnapshot keeps the order).
-      final rows = await db.query('campaign_recipients',
-          columns: ['id'], where: 'campaign_id = ?', whereArgs: [id], orderBy: 'id');
+      ];
+      // Contacts++ queues its texts one at a time: the day's texts of one
+      // kind go into one campaign instead of a campaign each.
+      final today = await _todays(name, signatureOff: !batch.signature);
+      final int id;
+      final List<int> rowIds;
+      if (today != null) {
+        id = today.id;
+        rowIds = await campaigns.appendRecipients(id, recipients);
+      } else {
+        id = await campaigns.createDraft(name: name, template: keep.first.body, platform: _platform());
+        if (!batch.signature) await campaigns.setSignatureOff(id);
+        await campaigns.saveSnapshot(id, recipients);
+        // saveSnapshot keeps the order.
+        rowIds = [
+          for (final r in await db.query('campaign_recipients',
+              columns: ['id'], where: 'campaign_id = ?', whereArgs: [id], orderBy: 'id'))
+            r['id'] as int,
+        ];
+      }
       final now = DateTime.now().toUtc().toIso8601String();
       final b = db.batch();
-      for (var i = 0; i < keep.length && i < rows.length; i++) {
-        b.insert('relay_links', {'job_id': keep[i].id, 'campaign_recipient_id': rows[i]['id'], 'created_at': now},
+      for (var i = 0; i < keep.length && i < rowIds.length; i++) {
+        b.insert('relay_links', {'job_id': keep[i].id, 'campaign_recipient_id': rowIds[i], 'created_at': now},
             conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await b.commit(noResult: true);
-      created.add(id);
+      // One that is sending picks the new texts up itself (the sender checks
+      // for more before it finishes); asking to start it again would fail.
+      if (today?.running != true && !created.contains(id)) created.add(id);
     }
     if (optedOut.isNotEmpty) {
       try {
@@ -139,6 +158,22 @@ class RelayRunner {
       }
     }
     return created;
+  }
+
+  /// Today's campaign of relayed texts with this name, if it can still take
+  /// more: not cancelled, and not waiting for your taps.
+  Future<({int id, bool running})?> _todays(String name, {required bool signatureOff}) async {
+    final now = DateTime.now();
+    final startOfDay = DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
+    final rows = await db.rawQuery('''
+      SELECT c.id, c.status FROM campaigns c
+      WHERE c.name = ? AND c.signature_off = ? AND c.schedule_id IS NULL AND c.created_at >= ?
+        AND c.status NOT IN ('draft', 'cancelled', 'awaiting_user_action')
+        AND EXISTS (SELECT 1 FROM campaign_recipients r JOIN relay_links l ON l.campaign_recipient_id = r.id
+          WHERE r.campaign_id = c.id)
+      ORDER BY c.id DESC LIMIT 1''', [name, signatureOff ? 1 : 0, startOfDay]);
+    if (rows.isEmpty) return null;
+    return (id: rows.first['id'] as int, running: rows.first['status'] == 'running');
   }
 
   /// Campaigns made from claimed texts that never started sending (the phone

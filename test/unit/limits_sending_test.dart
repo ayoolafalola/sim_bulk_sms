@@ -9,6 +9,7 @@ import 'package:sim_bulk_sms/data/repositories/contact_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/group_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/schedule_repository.dart';
 import 'package:sim_bulk_sms/data/repositories/settings_repository.dart';
+import 'package:sim_bulk_sms/domain/models/pro.dart';
 import 'package:sim_bulk_sms/domain/models/send_settings.dart';
 import 'package:sim_bulk_sms/domain/models/statuses.dart';
 import 'package:sim_bulk_sms/domain/services/campaign_planner.dart';
@@ -26,6 +27,7 @@ const androidOk = SmsCapabilities(platform: SmsPlatform.android, canSendDirectly
 class FakeSms implements SmsCapabilityService {
   final controller = StreamController<SmsEvent>.broadcast();
   final sentTo = <String>[];
+  final bodies = <String>[];
   @override Future<SmsCapabilities> getCapabilities() async => androidOk;
   @override Future<bool> requestRequiredPermissions() async => true;
   @override Future<List<SimSubscription>> getAvailableSubscriptions() async => const [];
@@ -33,8 +35,29 @@ class FakeSms implements SmsCapabilityService {
   @override
   Future<SmsOperationResult> sendMessage(SmsSendRequest r) async {
     sentTo.add(r.phoneE164);
+    bodies.add(r.body);
     controller.add(SmsEvent(type: 'sendSucceeded', campaignRecipientId: r.campaignRecipientId, attemptId: r.attemptId));
     return const SmsOperationResult(RecipientStatus.submitted);
+  }
+}
+
+/// A phone with two SIMs; [gone] SIMs refuse texts.
+class FakeDualSim extends FakeSms {
+  final simsUsed = <int?>[];
+  final gone = <int>{};
+  @override
+  Future<SmsCapabilities> getCapabilities() async => const SmsCapabilities(platform: SmsPlatform.android,
+      canSendDirectly: true, usesComposerHandoff: false, canSelectSim: true, blocker: DirectSendBlocker.none);
+  @override
+  Future<List<SimSubscription>> getAvailableSubscriptions() async =>
+      const [SimSubscription(id: 1, slotIndex: 0), SimSubscription(id: 2, slotIndex: 1)];
+  @override
+  Future<SmsOperationResult> sendMessage(SmsSendRequest r) async {
+    simsUsed.add(r.subscriptionId);
+    if (gone.contains(r.subscriptionId)) {
+      return const SmsOperationResult(RecipientStatus.failed, errorCode: 'subscription_unavailable');
+    }
+    return super.sendMessage(r);
   }
 }
 
@@ -95,6 +118,37 @@ void main() {
     await orchestrator().runAndroid(await campaign(3));
     expect(sleeps, everyElement(const Duration(seconds: 5)));
     expect(sms.sentTo, hasLength(3));
+  });
+
+  test("Comeriver's own relayed texts go without the free signature; others keep it", () async {
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0));
+    final own = await campaign(1);
+    await campaigns.setSignatureOff(own);
+    await orchestrator().runAndroid(own);
+    await orchestrator().runAndroid(await campaign(1));
+    expect(sms.bodies, ['x', 'x\n$freeSignature']);
+  });
+
+  test('all SIMs: texts take turns, each SIM keeps the delay and limits', () async {
+    final dual = sms = FakeDualSim();
+    await settings.save(const SendSettings(delaySeconds: 4, hourlyLimit: 2, dailyLimit: 0, useAllSims: true));
+    expect((await settings.load()).useAllSims, isTrue);
+    final hit = await orchestrator().runAndroid(await campaign(5));
+    expect(dual.simsUsed, [1, 2, 1, 2], reason: 'two an hour on each of two SIMs');
+    expect(hit!.kind, LimitKind.hourly);
+    expect(sleeps, everyElement(const Duration(seconds: 2)));
+  });
+
+  test('all SIMs: a SIM that goes away leaves the turn; one SIM chosen is kept', () async {
+    final dual = sms = FakeDualSim()..gone.add(2);
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0, useAllSims: true));
+    await orchestrator().runAndroid(await campaign(4));
+    expect(dual.simsUsed, [1, 2, 1, 1]);
+    expect(dual.sentTo, hasLength(3));
+
+    dual.simsUsed.clear();
+    await orchestrator().runAndroid(await campaign(2), subscriptionId: 1);
+    expect(dual.simsUsed, [1, 1]);
   });
 
   test('hourly limit: sends up to the limit, then pauses with a resume time', () async {

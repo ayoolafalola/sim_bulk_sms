@@ -1,6 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sim_bulk_sms/data/database/app_database.dart';
 import 'package:sim_bulk_sms/data/repositories/campaign_repository.dart';
+import 'package:sim_bulk_sms/domain/models/statuses.dart';
 import 'package:sim_bulk_sms/features/relay/relay_runner.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -80,8 +81,8 @@ void main() {
 
   test('claimed texts that never started sending are picked up again', () async {
     transport.waiting = [
-      const RelayBatch(id: 'b1', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
-      const RelayBatch(id: 'b2', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Hello')]),
+      const RelayBatch(id: 'b1', name: 'Choir', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
+      const RelayBatch(id: 'b2', name: 'Ushers', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Hello')]),
     ];
     final ids = await runner.claim();
     expect(await runner.unstarted(), ids, reason: 'both still ready, never started');
@@ -91,5 +92,75 @@ void main() {
 
     await db.update('campaigns', {'status': 'running'}, where: 'id = ?', whereArgs: [ids.last]);
     expect(await runner.unstarted(), isEmpty);
+  });
+
+  test("the day's texts of one kind share a campaign, even after it finished", () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Join')]),
+      const RelayBatch(id: 'b2', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Join')]),
+      const RelayBatch(id: 'b3', name: 'Receipts', source: 'api', jobs: [RelayJob(id: 'j3', to: '+2348033333333', body: 'Paid')]),
+    ];
+    final ids = await runner.claim();
+    expect(ids, hasLength(2));
+    final invitations = ids.first;
+    expect((await campaigns.get(invitations))!.name, 'API · Invitations');
+    expect((await campaigns.recipients(invitations)).map((r) => r.phone), ['+2348031111111', '+2348032222222']);
+
+    await db.update('campaign_recipients', {'status': 'delivered'}, where: 'campaign_id = ?', whereArgs: [invitations]);
+    await db.update('campaigns', {'status': 'completed'}, where: 'id = ?', whereArgs: [invitations]);
+    transport.waiting = [
+      const RelayBatch(id: 'b4', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j4', to: '+2348034444444', body: 'Join')]),
+    ];
+
+    expect(await runner.claim(), [invitations]);
+    final c = (await campaigns.get(invitations))!;
+    expect((c.status, c.recipientCount), (CampaignStatus.ready, 3));
+    expect((await campaigns.statusCounts(invitations))[RecipientStatus.pending], 1, reason: 'only the new one is sent');
+  });
+
+  test('texts for a campaign that is sending join it without asking to start it again', () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Join')]),
+    ];
+    final id = (await runner.claim()).single;
+    await db.update('campaigns', {'status': 'running'}, where: 'id = ?', whereArgs: [id]);
+    transport.waiting = [
+      const RelayBatch(id: 'b2', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Join')]),
+    ];
+
+    expect(await runner.claim(), isEmpty);
+    expect((await campaigns.get(id))!.status, CampaignStatus.running);
+    expect(await campaigns.recipients(id), hasLength(2));
+  });
+
+  test("Comeriver's own texts are marked to go without the signature, apart from a member's", () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', name: 'Invitations', source: 'api', signature: false,
+          jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Join')]),
+      const RelayBatch(id: 'b2', name: 'Invitations', source: 'api',
+          jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Join')]),
+    ];
+    final ids = await runner.claim();
+    expect(ids, hasLength(2), reason: 'never mixed in one campaign');
+    expect([for (final id in ids) await campaigns.signatureOff(id)], [true, false]);
+
+    transport.waiting = [
+      const RelayBatch(id: 'b3', name: 'Invitations', source: 'api', signature: false,
+          jobs: [RelayJob(id: 'j3', to: '+2348033333333', body: 'Join')]),
+    ];
+    await runner.claim();
+    expect(await campaigns.recipients(ids.first), hasLength(2));
+  });
+
+  test('a campaign you cancelled is not reused', () async {
+    const batch = RelayBatch(id: 'b1', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Join')]);
+    transport.waiting = [batch];
+    final first = (await runner.claim()).single;
+    await db.update('campaigns', {'status': 'cancelled'}, where: 'id = ?', whereArgs: [first]);
+    transport.waiting = [
+      const RelayBatch(id: 'b2', name: 'Invitations', source: 'api', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Join')]),
+    ];
+
+    expect((await runner.claim()).single, isNot(first));
   });
 }

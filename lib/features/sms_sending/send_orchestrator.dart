@@ -171,10 +171,18 @@ class SendOrchestrator {
     await sendChatsFirst(campaignId);
     final pending = await campaigns.pendingByChannel(campaignId);
     final doSms = !emailsOnly && pending.sms > 0;
+    var cfg = await settings?.load();
+    // The SIMs texts go from, in turn: the one asked for (or the phone's
+    // default), or every SIM when Send settings say so.
+    var sims = <int?>[subscriptionId ?? campaign.subscriptionId];
     if (doSms) {
       final caps = await sms.getCapabilities();
       if (caps.platform != SmsPlatform.android) throw StateError('Texts can\'t be sent automatically on this phone.');
       if (!caps.canSendDirectly) throw SendBlockedException(caps.blocker, caps.messageForUser);
+      if (sims.single == null && (cfg?.useAllSims ?? false) && caps.canSelectSim) {
+        final subs = await sms.getAvailableSubscriptions();
+        if (subs.length > 1) sims = [for (final sub in subs) sub.id];
+      }
     }
     EmailSender? mailer;
     if (pending.email > 0) {
@@ -184,9 +192,9 @@ class SendOrchestrator {
     }
     if (!doSms && pending.email == 0) return null;
 
-    final cfg = await settings?.load();
+    cfg = cfg?.forSims(sims.length);
     final emailCfg = await settings?.loadEmail() ?? const EmailSettings();
-    final signature = await _signature();
+    final signature = await _signature(campaignId);
     final pro = await settings?.loadPro() ?? const ProStatus();
     _active = true;
     _stop = false;
@@ -195,6 +203,7 @@ class SendOrchestrator {
     try {
       await attempts.markRunning(campaignId);
       var stoppedElsewhere = false;
+      var turn = 0;
       while (!_stop) {
         // Pause/cancel may come from another engine (the app screen while the
         // background service sends): the database status is the signal.
@@ -227,18 +236,24 @@ class SendOrchestrator {
         }
         final body = withSignature(r.renderedMessage, signature);
         await attempts.setSentBody(attemptId, body);
+        final sim = sims[turn++ % sims.length];
         final res = await sms.sendMessage(SmsSendRequest(
             campaignRecipientId: r.id,
             attemptId: attemptId,
             phoneE164: r.phone,
             body: body,
-            subscriptionId: subscriptionId ?? campaign.subscriptionId));
+            subscriptionId: sim));
         if (res.storedMessageId != null) await attempts.linkStoredMessage(attemptId, res.storedMessageId!);
         if (res.status == RecipientStatus.failed) {
           await attempts.applyResult(attemptId, RecipientStatus.failed,
               errorCode: res.errorCode, errorMessage: res.errorMessage);
-          // Never silently switch SIM or push on without permission.
-          if (res.errorCode == 'subscription_unavailable' || res.errorCode == 'permission_denied') {
+          // Taking turns across SIMs: one that went away leaves the turn and the
+          // rest carry on (Send settings › All SIMs is the permission). Otherwise
+          // never silently switch SIM or push on without permission.
+          if (res.errorCode == 'subscription_unavailable' && sims.length > 1) {
+            sims.remove(sim);
+            cfg = (await settings?.load())?.forSims(sims.length);
+          } else if (res.errorCode == 'subscription_unavailable' || res.errorCode == 'permission_denied') {
             halted = true;
             break;
           }
@@ -286,8 +301,10 @@ class SendOrchestrator {
     return !const {'auth', 'not_found', 'gmail_auth'}.contains(res.errorCode);
   }
 
-  /// The campaign signature right now (none without settings, e.g. in some tests).
-  Future<String?> _signature() async => await settings?.signature();
+  /// The campaign signature right now (none without settings, e.g. in some
+  /// tests, and none on Comeriver's own texts relayed from Contacts++).
+  Future<String?> _signature(int campaignId) async =>
+      await campaigns.signatureOff(campaignId) ? null : await settings?.signature();
 
   /// The email limit reached right now, if any. The free app allows [FreeLimits.emailsPerDay] a day.
   Future<LimitHit?> _emailLimitHit(EmailSettings cfg, ProStatus pro) async {
@@ -335,7 +352,7 @@ class SendOrchestrator {
     if (targets.isEmpty) return 0;
     final before = campaign.status;
     if (before != CampaignStatus.running) await attempts.markRunning(campaignId);
-    final signature = await _signature();
+    final signature = await _signature(campaignId);
     var sent = 0;
     for (var i = 0; i < targets.length; i++) {
       final r = targets[i];
@@ -399,7 +416,7 @@ class SendOrchestrator {
       await campaigns.setStatus(campaignId, CampaignStatus.awaitingUserAction);
       final attemptId = await attempts.beginAttempt(r.id, 'ios');
       await attempts.applyResult(attemptId, RecipientStatus.awaitingUserAction);
-      final body = withSignature(r.renderedMessage, await _signature());
+      final body = withSignature(r.renderedMessage, await _signature(campaignId));
       await attempts.setSentBody(attemptId, body);
       final res = await sms
           .sendMessage(SmsSendRequest(campaignRecipientId: r.id, attemptId: attemptId, phoneE164: r.phone, body: body));
@@ -433,7 +450,7 @@ class SendOrchestrator {
     await attempts.applyResult(attemptId, RecipientStatus.awaitingUserAction);
     final texts = (await campaigns.recipients(campaignId)).where((x) => !x.isEmail).toList();
     final left = texts.where((x) => x.status == RecipientStatus.pending).length;
-    final body = withSignature(r.renderedMessage, await _signature());
+    final body = withSignature(r.renderedMessage, await _signature(campaignId));
     await attempts.setSentBody(attemptId, body);
     return ManualSend(
         attemptId: attemptId,
@@ -474,7 +491,7 @@ class SendOrchestrator {
     final text = pending.first.renderedMessage;
     final batch = pending.where((r) => r.renderedMessage == text).take(size).toList();
     await campaigns.setStatus(campaignId, CampaignStatus.awaitingUserAction);
-    final body = withSignature(text, await _signature());
+    final body = withSignature(text, await _signature(campaignId));
     final ids = <int>[];
     for (final r in batch) {
       final id = await attempts.beginAttempt(r.id, platform);

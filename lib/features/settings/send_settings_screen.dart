@@ -31,6 +31,8 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   final _daily = TextEditingController();
   Timer? _saveDebounce;
   ({int hour, int day})? _usage;
+  /// SIMs in this phone; null until known (or where SIMs can't be listed).
+  int? _simCount;
 
   late final SettingsRepository _repo;
   bool _unsaved = false;
@@ -55,9 +57,15 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
     final s = await _repo.load();
     final now = DateTime.now();
     final sent = await ref.read(attemptRepositoryProvider).sendTimesSince(now.subtract(const Duration(hours: 24)));
+    int? sims;
+    try {
+      final sms = ref.read(smsServiceProvider);
+      if ((await sms.getCapabilities()).canSelectSim) sims = (await sms.getAvailableSubscriptions()).length;
+    } catch (_) {/* no SIM list on this phone: the switch explains */}
     if (!mounted) return;
     setState(() {
       _s = s;
+      _simCount = sims;
       _hourly.text = '${s.hourlyLimit > 0 ? s.hourlyLimit : SendSettings.defaultHourlyLimit}';
       _daily.text = '${s.dailyLimit > 0 ? s.dailyLimit : SendSettings.defaultDailyLimit}';
       _usage = (hour: sent.where((t) => now.difference(t) < const Duration(hours: 1)).length, day: sent.length);
@@ -88,6 +96,8 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
       return Scaffold(appBar: AppBar(title: const Text('Send settings')), body: const Center(child: CircularProgressIndicator()));
     }
     final small = Theme.of(context).textTheme.bodySmall;
+    // What the whole phone may send: each SIM's limits, times the SIMs taking turns.
+    final phone = s.useAllSims ? s.forSims(_simCount ?? 1) : s;
     Widget limit({
       required String title, required int value, required TextEditingController ctrl, required int fallback,
       required SendSettings Function(int) set,
@@ -136,6 +146,22 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
             ]),
           ),
         ),
+        Card(
+          child: SwitchListTile(
+            title: const Text('Send from all SIMs'),
+            subtitle: Text(switch (_simCount) {
+              null => 'Texts take turns across every SIM in the phone, so more go out each minute. '
+                  'This phone can\'t choose a SIM, so texts go from its default SIM.',
+              1 => 'Texts take turns across every SIM in the phone, so more go out each minute. '
+                  'This phone has one SIM now; it starts when you add another.',
+              final n => 'Texts take turns across all $n SIMs, so about $n times as many go out each minute. '
+                  'Off: they go from one SIM (you choose it when you send).',
+            }, style: small),
+            value: s.useAllSims,
+            onChanged: (on) => _update(s.copyWith(useAllSims: on)),
+          ),
+        ),
+        const SizedBox(height: 8),
         limit(title: 'Hourly limit', value: s.hourlyLimit, ctrl: _hourly, fallback: SendSettings.defaultHourlyLimit,
             set: (v) => s.copyWith(hourlyLimit: v)),
         limit(title: 'Daily limit', value: s.dailyLimit, ctrl: _daily, fallback: SendSettings.defaultDailyLimit,
@@ -143,11 +169,12 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
           child: Text(
-            'Limits count messages sent from this phone in the last 60 minutes and the last 24 hours. '
+            '${s.useAllSims ? 'The delay and limits are for each SIM. ' : ''}'
+            'Limits count messages sent in the last 60 minutes and the last 24 hours. '
             'When one is reached, sending pauses and resumes automatically.'
             '${_usage == null ? '' : '\nSent in the last hour: ${_usage!.hour}'
-                '${s.hourlyLimit > 0 ? ' / ${s.hourlyLimit}' : ''} · last 24 h: ${_usage!.day}'
-                '${s.dailyLimit > 0 ? ' / ${s.dailyLimit}' : ''}'}',
+                '${phone.hourlyLimit > 0 ? ' / ${phone.hourlyLimit}' : ''} · last 24 h: ${_usage!.day}'
+                '${phone.dailyLimit > 0 ? ' / ${phone.dailyLimit}' : ''}'}',
             style: small,
           ),
         ),
