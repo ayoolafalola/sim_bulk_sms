@@ -112,24 +112,67 @@ void main() {
     expect(inbox.threads[1]!.map((m) => m.body), ['Keep me']);
   });
 
-  testWidgets('inbox: mark all as read; delete a conversation after confirming', (t) async {
+  testWidgets('inbox: mark all as read; select conversations and delete them, with Undo', (t) async {
     await start(t);
     inbox.receive(1, '+2341', 'One');
     inbox.receive(2, '+2342', 'Two');
+    inbox.receive(3, '+2343', 'Three');
     await settle(t, until: find.byTooltip('Mark all as read'));
     await t.tap(find.byTooltip('Mark all as read'));
     await settle(t);
     expect(find.byTooltip('Mark all as read'), findsNothing);
 
+    // Long-press starts selecting; Delete hides them with Undo.
     await t.longPress(find.text('+2342'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('Delete conversation'));
-    await t.pumpAndSettle();
-    expect(find.text('Delete conversation with +2342?'), findsOneWidget);
+    await settle(t, until: find.text('1 selected'));
+    await t.tap(find.text('+2343'));
+    await settle(t, until: find.text('2 selected'));
     await t.tap(find.text('Delete'));
-    await settle(t);
+    await settle(t, until: find.text('2 conversations deleted'));
     expect(find.text('+2342'), findsNothing);
-    expect(inbox.threads.containsKey(2), false);
+    await t.tap(find.text('Undo'));
+    await settle(t, until: find.text('+2342'));
+    expect(inbox.threads.keys.toSet(), {1, 2, 3});
+
+    // Select all, then delete for real.
+    await t.tap(find.byTooltip('Select'));
+    await settle(t, until: find.text('0 selected'));
+    await t.tap(find.text('Select all'));
+    await settle(t, until: find.text('3 selected'));
+    await t.tap(find.text('Delete'));
+    await settle(t, until: find.text('3 conversations deleted'));
+    ScaffoldMessenger.of(t.element(find.text('3 conversations deleted'))).hideCurrentSnackBar();
+    await settle(t);
+    expect(inbox.threads, isEmpty);
+  });
+
+  testWidgets('conversation: select all messages and delete them; links and numbers are highlighted', (t) async {
+    await start(t);
+    inbox.receive(1, '+2341', 'See https://example.com or call 0803 123 4567');
+    inbox.receive(1, '+2341', 'Second');
+    await settle(t, until: find.text('+2341'));
+    await t.tap(find.text('+2341'));
+    await settle(t, until: find.text('Second'));
+    final rich = t.widgetList<RichText>(find.byType(RichText)).map((r) => r.text).whereType<TextSpan>().firstWhere(
+        (span) => span.toPlainText().startsWith('See https'));
+    final linked = <String>[];
+    rich.visitChildren((span) {
+      if (span is TextSpan && span.recognizer != null) linked.add(span.text!);
+      return true;
+    });
+    expect(linked, ['https://example.com', '0803 123 4567']);
+
+    await t.tap(find.byTooltip('More'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Select messages'));
+    await settle(t, until: find.text('0 selected'));
+    await t.tap(find.byTooltip('Select all'));
+    await settle(t, until: find.text('2 selected'));
+    await t.tap(find.byTooltip('Delete'));
+    await settle(t, until: find.text('2 messages deleted'));
+    ScaffoldMessenger.of(t.element(find.text('2 messages deleted'))).hideCurrentSnackBar();
+    await settle(t);
+    expect(inbox.threads[1], isEmpty);
   });
 
   testWidgets('dual SIM: replies use the SIM they texted you on, and you can switch it', (t) async {

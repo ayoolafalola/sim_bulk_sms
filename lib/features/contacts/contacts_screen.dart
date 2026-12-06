@@ -12,6 +12,8 @@ import '../../domain/models/channels.dart';
 import '../../domain/models/contact.dart';
 import '../../domain/models/statuses.dart';
 import '../common/page_layout.dart';
+import '../common/paged_list.dart';
+import 'contact_picker.dart';
 import '../common/ui.dart';
 import '../groups/groups_screen.dart';
 import 'birthday_field.dart';
@@ -20,8 +22,9 @@ import 'csv_import_screen.dart';
 
 /// The Contacts tab: people and groups in one place. Once allowed, the phone's
 /// contacts are synced in automatically; files and hand-added people stay app-only.
-/// Tap a person for their details; long-press (or Select) to pick several and add
-/// them to a group. Deletes can be undone for a few seconds instead of asking first.
+/// Tap a person for their details; long-press (or Select) to pick several (or
+/// Select all the search shows) and add them to a group, message or delete them.
+/// Deletes can be undone for a few seconds instead of asking first.
 class ContactsScreen extends ConsumerStatefulWidget {
   const ContactsScreen({super.key, this.showGroups = false});
   final bool showGroups;
@@ -148,7 +151,10 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               OverflowBar(alignment: MainAxisAlignment.end, spacing: 4, children: [
                 TextButton(
                     onPressed: () => ref.read(contactSyncRunnerProvider).disable(), child: const Text('Not now')),
-                FilledButton.icon(onPressed: _enableSync, icon: const Icon(Icons.contacts_outlined), label: const Text('Use phone contacts')),
+                FilledButton.icon(
+                    onPressed: _enableSync,
+                    icon: const Icon(Icons.contacts_outlined),
+                    label: const Text('Use phone contacts')),
               ]),
             ]),
           ),
@@ -167,25 +173,42 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   }
 
   Widget _selectionBar(Set<int> selected, List<Contact> all) {
+    // Select all covers everyone the search shows, not just the rows on screen.
     final visible = all.where((x) => !_pendingDelete.contains(x.id)).map((x) => x.id!).toSet();
     final allSelected = visible.isNotEmpty && selected.containsAll(visible);
+    final none = selected.isEmpty;
     return SafeArea(
       child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
         child: Row(children: [
           Expanded(
             child: OutlinedButton(
-              onPressed: () => setState(() => _selected = allSelected ? {} : visible),
-              child: Text(allSelected ? 'Clear' : 'Select all'),
+              onPressed: () => setState(() => _selected = allSelected ? {} : {...selected, ...visible}),
+              child: Text(allSelected ? 'Clear' : 'Select all', maxLines: 1),
             ),
           ),
           const SizedBox(width: 8),
           Expanded(
+            flex: 2,
             child: FilledButton.icon(
-              onPressed: selected.isEmpty ? null : () => _addSelectedToGroup(selected),
+              onPressed: none ? null : () => _addSelectedToGroup(selected),
               icon: const Icon(Icons.group_add_outlined),
-              label: const Text('Add to group'),
+              label: const Text('Add to group', maxLines: 1),
             ),
+          ),
+          const SizedBox(width: 4),
+          IconButton.filledTonal(
+            tooltip: 'Message',
+            onPressed: none
+                ? null
+                : () => context
+                    .push(Uri(path: '/campaigns/new', queryParameters: {'contacts': selected.join(',')}).toString()),
+            icon: const Icon(Icons.send_outlined),
+          ),
+          IconButton.filledTonal(
+            tooltip: 'Delete',
+            onPressed: none ? null : () => _deleteSelected(all.where((x) => selected.contains(x.id)).toList()),
+            icon: const Icon(Icons.delete_outline),
           ),
         ]),
       ),
@@ -195,37 +218,26 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   Future<void> _addSelectedToGroup(Set<int> ids) async {
     final groups = await ref.read(groupsProvider.future);
     if (!mounted) return;
-    final gid = await showDialog<int>(
-      context: context,
-      builder: (ctx) => SimpleDialog(title: const Text('Add to group'), children: [
-        for (final g in groups) SimpleDialogOption(onPressed: () => Navigator.pop(ctx, g.id), child: Text(g.name)),
-        SimpleDialogOption(
-          onPressed: () => Navigator.pop(ctx, -1),
-          child: Row(children: [
-            Icon(Icons.add, size: 20, color: Theme.of(ctx).colorScheme.primary),
-            const SizedBox(width: 8),
-            const Text('New group'),
-          ]),
-        ),
-      ]),
-    );
-    if (gid == null || !mounted) return;
-    var target = gid;
-    if (gid == -1) {
-      final name = await askGroupName(context, title: 'New group');
-      if (name == null) return;
-      target = await ref.read(groupRepositoryProvider).create(name);
-    }
-    await ref.read(groupRepositoryProvider).addContacts(target, ids);
+    final repo = ref.read(groupRepositoryProvider);
+    final target = await pickGroup(context, groups, create: repo.create);
+    if (target == null || !mounted) return;
+    await repo.addContacts(target, ids);
     if (!mounted) return;
     setState(() => _selected = null);
     _refresh();
     _snack('Added ${ids.length} ${ids.length == 1 ? 'person' : 'people'} to the group.');
   }
 
+  /// Several at once: hidden now, deleted when the Undo snackbar closes.
+  void _deleteSelected(List<Contact> people) {
+    if (people.isEmpty) return;
+    setState(() => _selected = null);
+    _deleteWithUndo(people);
+  }
+
   Future<void> _openContact(Contact x) async {
     final r = await context.push<String>('/contacts/person/${x.id}');
-    if (r == 'delete' && mounted) _deleteWithUndo(x);
+    if (r == 'delete' && mounted) _deleteWithUndo([x]);
   }
 
   void _toggle(Contact x) => setState(() {
@@ -254,10 +266,10 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
                   : null,
             );
           }
-          return ListView.separated(
+          return PagedListView(
             padding: pagePadding(context, extra: fabClearance).copyWith(left: 0, right: 0, top: 8),
             itemCount: list.length,
-            separatorBuilder: (_, __) => const Divider(indent: 76),
+            separator: const Divider(indent: 76),
             itemBuilder: (context, i) {
               final x = list[i];
               final selected = _selected;
@@ -327,21 +339,24 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
   }
 
   /// Hidden right away; really deleted only when the Undo snackbar closes.
-  void _deleteWithUndo(Contact x) {
+  void _deleteWithUndo(List<Contact> people) {
     final repo = ref.read(contactRepositoryProvider);
-    setState(() => _pendingDelete.add(x.id!));
+    final ids = {for (final x in people) x.id!};
+    setState(() => _pendingDelete.addAll(ids));
     final controller = ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text('Deleted ${x.name}'),
+      content: Text(people.length == 1 ? 'Deleted ${people.single.name}' : 'Deleted ${people.length} contacts'),
       action: SnackBarAction(label: 'Undo', onPressed: () {}),
     ));
     controller.closed.then((reason) async {
       if (reason == SnackBarClosedReason.action) {
-        if (mounted) setState(() => _pendingDelete.remove(x.id));
+        if (mounted) setState(() => _pendingDelete.removeAll(ids));
         return;
       }
-      await repo.delete(x.id!);
+      for (final id in ids) {
+        await repo.delete(id);
+      }
       if (mounted) {
-        setState(() => _pendingDelete.remove(x.id));
+        setState(() => _pendingDelete.removeAll(ids));
         _refresh();
       }
     });
@@ -360,53 +375,53 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
           padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.viewInsetsOf(ctx).bottom),
           child: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Text('Add contact', style: Theme.of(ctx).textTheme.titleLarge),
-            const SizedBox(height: 16),
-            TextField(
-                controller: name,
-                autofocus: true,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(labelText: 'Name')),
-            const SizedBox(height: 12),
-            TextField(
-                controller: phone,
-                keyboardType: TextInputType.phone,
-                decoration: InputDecoration(labelText: 'Phone number', errorText: phoneError)),
-            const SizedBox(height: 12),
-            TextField(
-                controller: email,
-                keyboardType: TextInputType.emailAddress,
-                decoration: const InputDecoration(labelText: 'Email')),
-            const SizedBox(height: 12),
-            BirthdayField(value: birthday, onChanged: (v) => setSheet(() => birthday = v)),
-            const SizedBox(height: 20),
-            FilledButton(
-              onPressed: () async {
-                if (name.text.trim().isEmpty) return;
-                final n = phone.text.trim().isEmpty ? null : normalizer.normalize(phone.text);
-                if (n != null && !n.isValid) {
-                  setSheet(() => phoneError = 'This is not a valid phone number.');
-                  return;
-                }
-                if (n == null && !isValidEmail(email.text)) {
-                  setSheet(() => phoneError = 'Add a phone number or an email address.');
-                  return;
-                }
-                try {
-                  await repo.add(Contact(
-                      name: name.text.trim(),
-                      phoneRaw: phone.text.trim(),
-                      phoneNormalized: n?.e164,
-                      email: email.text.trim().isEmpty ? null : email.text.trim(),
-                      birthday: birthday));
-                  if (ctx.mounted) Navigator.pop(ctx, true);
-                } on DuplicateContactException {
-                  setSheet(() => phoneError = 'A contact with this number already exists.');
-                }
-              },
-              child: const Text('Save'),
-            ),
-          ]),
+              Text('Add contact', style: Theme.of(ctx).textTheme.titleLarge),
+              const SizedBox(height: 16),
+              TextField(
+                  controller: name,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(labelText: 'Name')),
+              const SizedBox(height: 12),
+              TextField(
+                  controller: phone,
+                  keyboardType: TextInputType.phone,
+                  decoration: InputDecoration(labelText: 'Phone number', errorText: phoneError)),
+              const SizedBox(height: 12),
+              TextField(
+                  controller: email,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(labelText: 'Email')),
+              const SizedBox(height: 12),
+              BirthdayField(value: birthday, onChanged: (v) => setSheet(() => birthday = v)),
+              const SizedBox(height: 20),
+              FilledButton(
+                onPressed: () async {
+                  if (name.text.trim().isEmpty) return;
+                  final n = phone.text.trim().isEmpty ? null : normalizer.normalize(phone.text);
+                  if (n != null && !n.isValid) {
+                    setSheet(() => phoneError = 'This is not a valid phone number.');
+                    return;
+                  }
+                  if (n == null && !isValidEmail(email.text)) {
+                    setSheet(() => phoneError = 'Add a phone number or an email address.');
+                    return;
+                  }
+                  try {
+                    await repo.add(Contact(
+                        name: name.text.trim(),
+                        phoneRaw: phone.text.trim(),
+                        phoneNormalized: n?.e164,
+                        email: email.text.trim().isEmpty ? null : email.text.trim(),
+                        birthday: birthday));
+                    if (ctx.mounted) Navigator.pop(ctx, true);
+                  } on DuplicateContactException {
+                    setSheet(() => phoneError = 'A contact with this number already exists.');
+                  }
+                },
+                child: const Text('Save'),
+              ),
+            ]),
           ),
         ),
       ),

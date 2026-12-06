@@ -94,10 +94,22 @@ class ContactRepository {
     final q = query.trim();
     final rows = q.isEmpty
         ? await _db.query('contacts', orderBy: 'name COLLATE NOCASE')
-        : await _db.query('contacts',
-            where: 'name LIKE ? OR phone_raw LIKE ? OR phone_normalized LIKE ? OR email LIKE ? OR organization LIKE ?',
-            whereArgs: ['%$q%', '%$q%', '%$q%', '%$q%', '%$q%'], orderBy: 'name COLLATE NOCASE');
+        : await _db.query('contacts', where: _searchWhere, whereArgs: _searchArgs(q), orderBy: 'name COLLATE NOCASE');
     return rows.map(_fromRow).toList();
+  }
+
+  /// Everything known about a person: names, every number (also typed
+  /// without spaces or dashes) and email, organisation and note.
+  static const _searchWhere = 'name LIKE ? OR given_name LIKE ? OR family_name LIKE ? OR phone_raw LIKE ? '
+      'OR phone_normalized LIKE ? OR email LIKE ? OR organization LIKE ? OR note LIKE ? '
+      "OR (? <> '' AND REPLACE(REPLACE(REPLACE(phone_raw, ' ', ''), '-', ''), '+', '') LIKE ?) "
+      'OR id IN (SELECT contact_id FROM contact_phones WHERE raw LIKE ? OR normalized LIKE ?) '
+      'OR id IN (SELECT contact_id FROM contact_emails WHERE address LIKE ?)';
+
+  static List<Object?> _searchArgs(String q) {
+    final like = '%$q%';
+    final digits = RegExp(r'^[\d\s()+.-]+$').hasMatch(q) ? q.replaceAll(RegExp(r'\D'), '') : '';
+    return [like, like, like, like, like, like, like, like, digits, '%$digits%', like, like, like];
   }
 
   Future<Contact?> get(int id) async {

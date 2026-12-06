@@ -20,8 +20,8 @@ import 'providers.dart';
 
 final attemptRepositoryProvider = Provider((ref) => AttemptRepository(ref.watch(databaseProvider)));
 
-final smsServiceProvider = Provider<SmsCapabilityService>(
-    (ref) => Platform.isIOS ? IosSmsService() : AndroidSmsService());
+final smsServiceProvider =
+    Provider<SmsCapabilityService>((ref) => Platform.isIOS ? IosSmsService() : AndroidSmsService());
 
 /// Call `attemptRepositoryProvider.recoverInterrupted()` once at startup
 /// before reading this.
@@ -63,8 +63,8 @@ final sendOrchestratorProvider = Provider((ref) {
 
 /// Android only: the foreground service that does all Android sending (manual
 /// and scheduled) so it continues with the app closed. Null elsewhere.
-final backgroundSendServiceProvider = Provider<BackgroundSendService?>(
-    (ref) => Platform.isAndroid ? NativeBackgroundSendService() : null);
+final backgroundSendServiceProvider =
+    Provider<BackgroundSendService?>((ref) => Platform.isAndroid ? NativeBackgroundSendService() : null);
 
 /// Bump to re-read [backgroundStatusProvider] (e.g. on returning from Settings).
 final backgroundStatusVersionProvider = StateProvider<int>((ref) => 0);
@@ -89,7 +89,8 @@ final scheduleRemindersProvider = Provider<ScheduleReminders?>((ref) => Platform
 final messagesAppProvider = Provider<MessagesApp?>((ref) => Platform.isAndroid ? NativeMessagesApp() : null);
 
 /// Android: the phone's messages (inbox) while this is the default messaging app. Null elsewhere.
-final messagesServiceProvider = Provider<MessagesService?>((ref) => Platform.isAndroid ? NativeMessagesService() : null);
+final messagesServiceProvider =
+    Provider<MessagesService?>((ref) => Platform.isAndroid ? NativeMessagesService() : null);
 
 /// Bumped when messages change (a text arrived, a status updated, opened a conversation).
 final messagesVersionProvider = StateProvider<int>((ref) => 0);
@@ -107,7 +108,10 @@ final conversationsProvider = FutureProvider<List<ConversationSummary>>((ref) as
   return svc.conversations();
 });
 
-final threadMessagesProvider = FutureProvider.family<List<StoredMessage>, int>((ref, threadId) async {
+/// A conversation's latest [limit] texts, oldest first; the screen asks for
+/// more as you scroll back.
+final threadMessagesProvider =
+    FutureProvider.family<List<StoredMessage>, ({int threadId, int limit})>((ref, key) async {
   ref.watch(messagesVersionProvider);
-  return await ref.watch(messagesServiceProvider)?.messages(threadId) ?? const [];
+  return await ref.watch(messagesServiceProvider)?.messages(key.threadId, limit: key.limit) ?? const [];
 });

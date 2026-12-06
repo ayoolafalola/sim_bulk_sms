@@ -113,4 +113,18 @@ void main() {
       expect([res.excludedSuppressed.length, res.excludedOptedOut.length, res.excludedInvalid.length], [1, 1, 1]);
     });
   });
+
+  test('search matches other numbers and emails, and numbers typed without spaces', () async {
+    sqfliteFfiInit();
+    final db = await openAppDatabase(databaseFactoryFfi, inMemoryDatabasePath);
+    addTearDown(db.close);
+    final repo = ContactRepository(db);
+    final id = await repo.add(const Contact(name: 'Ada Okafor', phoneRaw: '0803 123 4567', phoneNormalized: '+2348031234567'));
+    await db.insert('contact_phones', {'contact_id': id, 'raw': '0701 222 3333', 'normalized': '+2347012223333'});
+    await db.insert('contact_emails', {'contact_id': id, 'address': 'old@example.com'});
+    await repo.add(const Contact(name: 'Bola Ade', phoneRaw: '0805 999 0000', phoneNormalized: '+2348059990000'));
+    for (final q in ['08031234567', '0701 222', 'old@example', 'okafor']) {
+      expect((await repo.search(q)).map((c) => c.name), ['Ada Okafor'], reason: q);
+    }
+  });
 }

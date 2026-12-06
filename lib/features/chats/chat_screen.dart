@@ -9,6 +9,7 @@ import '../../platform/contacts_plus/contacts_chat_service.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../account/account_controller.dart';
 import '../../platform/ios_integration/ios_integration_service.dart';
+import '../common/linkified_text.dart';
 import 'chats_providers.dart';
 
 /// A Contacts++ chat inside Messages++. Sending shows the message at once;
@@ -48,8 +49,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.initState();
     if (widget.draft != null) _reply.text = widget.draft!;
     // Recent chats appear at the top of the iPhone share sheet.
-    IosIntegrationService()
-        .donateConversation(id: 'chat:${widget.conversationId}', name: widget.title ?? 'Chat');
+    IosIntegrationService().donateConversation(id: 'chat:${widget.conversationId}', name: widget.title ?? 'Chat');
     _load();
     _poll = Timer.periodic(const Duration(seconds: 5), (_) => _refresh());
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -166,7 +166,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           muted: m.deleted,
         ),
       for (final o in _outgoing)
-        _Bubble(text: o.body, mine: true, at: o.at, state: o.failed ? 'failed' : 'sending', onRetry: o.failed ? () => _send(o) : null),
+        _Bubble(
+            text: o.body,
+            mine: true,
+            at: o.at,
+            state: o.failed ? 'failed' : 'sending',
+            onRetry: o.failed ? () => _send(o) : null),
     ];
     return Scaffold(
       appBar: AppBar(
@@ -250,7 +255,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble({required this.text, required this.mine, required this.at, this.state, this.onRetry, this.muted = false});
+  const _Bubble(
+      {required this.text, required this.mine, required this.at, this.state, this.onRetry, this.muted = false});
   final String text;
   final bool mine, muted;
   final DateTime at;
@@ -283,7 +289,8 @@ class _Bubble extends StatelessWidget {
               color: mine ? scheme.primary : scheme.surfaceContainerHighest,
               borderRadius: BorderRadius.circular(18),
             ),
-            child: Text(text,
+            child: LinkifiedText(text,
+                linkColor: mine ? scheme.onPrimary : null,
                 style: TextStyle(
                     color: mine ? scheme.onPrimary : scheme.onSurface,
                     fontStyle: muted ? FontStyle.italic : FontStyle.normal)),

@@ -14,7 +14,7 @@ import '../../domain/services/campaign_planner.dart';
 import '../../platform/sms/sms_capability_service.dart';
 import '../common/page_layout.dart';
 import '../pro/pro_screen.dart';
-import '../groups/group_detail_screen.dart';
+import '../contacts/contact_picker.dart';
 import 'message_counter.dart';
 
 /// Create a campaign, or rewrite a draft/ready one. The selection (groups and
@@ -25,8 +25,11 @@ import 'message_counter.dart';
 /// turned back into a draft: its edits are kept in the form until "Save and
 /// review", and leaving with unsaved edits asks first.
 class CampaignEditorScreen extends ConsumerStatefulWidget {
-  const CampaignEditorScreen({super.key, this.campaignId, this.initialTemplate});
+  const CampaignEditorScreen({super.key, this.campaignId, this.initialTemplate, this.initialContactIds = const {}});
   final int? campaignId;
+
+  /// A new campaign's people, e.g. chosen in Contacts.
+  final Set<int> initialContactIds;
 
   /// A new campaign's message, e.g. text shared from another app.
   final String? initialTemplate;
@@ -72,6 +75,7 @@ class _CampaignEditorScreenState extends ConsumerState<CampaignEditorScreen> {
     _version = ref.read(dataVersionProvider.notifier);
     _platformName = _platform();
     if (widget.campaignId == null && widget.initialTemplate != null) _template.text = widget.initialTemplate!;
+    if (widget.campaignId == null) _contactIds.addAll(widget.initialContactIds);
     _load();
   }
 
@@ -110,6 +114,7 @@ class _CampaignEditorScreenState extends ConsumerState<CampaignEditorScreen> {
     }
     if (mounted) setState(() => _loading = false);
     _replan();
+    if (id == null && _contactIds.isNotEmpty) _changed();
   }
 
   /// Every edit goes through here.
@@ -386,7 +391,11 @@ class _CampaignEditorScreenState extends ConsumerState<CampaignEditorScreen> {
                 onPressed: () async {
                   final all = await ref.read(allContactsProvider.future);
                   if (!context.mounted) return;
-                  final picked = await pickContacts(context, all, initial: _contactIds, title: 'Pick contacts');
+                  final picked = await pickContacts(context, all,
+                      initial: _contactIds,
+                      title: 'Pick contacts',
+                      doneLabel: 'Done',
+                      search: ref.read(contactRepositoryProvider).search);
                   if (picked == null) return;
                   setState(() => _contactIds..clear()..addAll(picked));
                   _changed();

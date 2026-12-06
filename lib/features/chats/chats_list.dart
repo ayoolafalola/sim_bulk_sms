@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts_plus/contacts_chat_service.dart';
 import '../common/page_layout.dart';
+import '../common/paged_list.dart';
 import '../common/ui.dart';
 import 'chats_providers.dart';
 
@@ -42,7 +43,8 @@ class ChatsList extends ConsumerWidget {
                   ),
                 ),
               ])
-            : ListView.builder(
+            : PagedListView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: pagePadding(context, extra: fabClearance).copyWith(left: 0, right: 0, top: 6),
                 itemCount: list.length,
                 itemBuilder: (context, i) => _ChatTile(list[i]),

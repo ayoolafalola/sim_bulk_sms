@@ -88,7 +88,12 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
           GoRoute(
               path: 'campaigns/new',
               parentNavigatorKey: rootNavigatorKey,
-              builder: (c, s) => CampaignEditorScreen(initialTemplate: s.uri.queryParameters['text'])),
+              builder: (c, s) => CampaignEditorScreen(
+                  initialTemplate: s.uri.queryParameters['text'],
+                  initialContactIds: {
+                    for (final v in (s.uri.queryParameters['contacts'] ?? '').split(','))
+                      if (int.tryParse(v) != null) int.parse(v)
+                  })),
           GoRoute(
               path: 'campaigns/:id',
               parentNavigatorKey: rootNavigatorKey,

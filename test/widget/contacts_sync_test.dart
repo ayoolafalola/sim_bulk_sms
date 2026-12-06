@@ -139,4 +139,43 @@ void main() {
     expect(members!.map((c) => c.name).toSet(), {'Ada Okafor', 'Bola Ade'});
     expect(members.every((c) => c.source == ContactSource.phone), true);
   });
+
+  testWidgets('select all, then delete several with Undo', (t) async {
+    await start(t, synced: true);
+    await settle(t, until: find.text('Ada Okafor'));
+    await t.tap(find.byTooltip('Select'));
+    await settle(t, until: find.text('0 selected'));
+    await t.tap(find.text('Select all'));
+    await settle(t, until: find.text('2 selected'));
+    await t.tap(find.byTooltip('Delete'));
+    await settle(t, until: find.text('Deleted 2 contacts'));
+    expect(find.text('Ada Okafor'), findsNothing);
+    await t.tap(find.text('Undo'));
+    await settle(t, until: find.text('Ada Okafor'));
+    expect((await t.runAsync(() => ContactRepository(db).search()))!.length, 2);
+  });
+
+  testWidgets('group: add members from a searchable picker with Select all; members already in are ticked', (t) async {
+    late int groupId;
+    await start(t, synced: true);
+    await t.runAsync(() async {
+      groupId = await GroupRepository(db).create('Choir');
+      final ada = (await ContactRepository(db).search('Ada')).single;
+      await GroupRepository(db).addContacts(groupId, [ada.id!]);
+    });
+    appRouter.push('/groups/$groupId');
+    await settle(t, until: find.text('Add members'));
+    await t.tap(find.text('Add members'));
+    await settle(t, until: find.text('Select all (1)'));
+    expect(find.textContaining('Already in'), findsOneWidget);
+    // Search matches another of a person's numbers, typed without spaces.
+    await t.enterText(find.byType(TextField).first, '07012223333');
+    await settle(t, until: find.text('Select all matches (1)'));
+    await t.tap(find.text('Select all matches (1)'));
+    await settle(t, until: find.text('Add (1)'));
+    await t.tap(find.text('Add (1)'));
+    await settle(t, until: find.textContaining('Added 1 person'));
+    final members = await t.runAsync(() => GroupRepository(db).members(groupId));
+    expect(members!.map((c) => c.name).toSet(), {'Ada Okafor', 'Bola Ade'});
+  });
 }

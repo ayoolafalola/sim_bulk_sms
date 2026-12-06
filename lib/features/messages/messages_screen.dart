@@ -17,6 +17,7 @@ import '../chats/chats_providers.dart';
 import '../chats/merged_inbox.dart';
 import '../relay/relay_controller.dart';
 import '../common/page_layout.dart';
+import '../common/paged_list.dart';
 import '../common/ui.dart';
 import '../setup/setup_banner.dart';
 
@@ -48,6 +49,87 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
   String _query = '';
   _Filter _filter = _Filter.all;
   _View _view = _View.all;
+  Set<int>? _selected; // text thread ids; null = not selecting
+  final _hiddenThreads = <int>{}; // deleted, Undo still possible
+  List<int> _selectable = const []; // what Select all picks: the threads the list shows
+
+  void _toggle(int threadId) => setState(() {
+        final s = _selected ??= {};
+        if (!s.remove(threadId)) s.add(threadId);
+      });
+
+  Future<void> _markSelectedRead(MessagesService svc, Set<int> ids) async {
+    setState(() => _selected = null);
+    for (final id in ids) {
+      await svc.markRead(id);
+    }
+    ref.read(messagesVersionProvider.notifier).state++;
+  }
+
+  /// Hidden at once; deleted from the phone when the Undo snackbar closes.
+  void _deleteSelected(MessagesService svc, Set<int> ids, {required bool hasChats}) {
+    final version = ref.read(messagesVersionProvider.notifier);
+    setState(() {
+      _hiddenThreads.addAll(ids);
+      _selected = null;
+    });
+    final n = ids.length;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(
+          content: Text([
+            n == 1 ? 'Conversation deleted' : '$n conversations deleted',
+            if (hasChats) 'Chats stay in Contacts++.',
+          ].join('. ')),
+          action: SnackBarAction(label: 'Undo', onPressed: () {}),
+        ))
+        .closed
+        .then((reason) async {
+      if (reason != SnackBarClosedReason.action) {
+        for (final id in ids) {
+          await svc.deleteThread(id);
+        }
+        version.state++;
+      }
+      if (mounted) setState(() => _hiddenThreads.removeAll(ids));
+    });
+  }
+
+  Widget _selectionBar(MessagesService svc, Set<int> selected, List<MergedEntry> merged) {
+    final allSelected = _selectable.isNotEmpty && selected.containsAll(_selectable);
+    final hasChats = merged.any((e) => e.chat != null && selected.contains(e.text?.threadId));
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Row(children: [
+          Expanded(
+            child: OutlinedButton(
+              onPressed: () => setState(() => _selected = allSelected ? {} : {...selected, ..._selectable}),
+              child: Text(allSelected ? 'Clear' : 'Select all', maxLines: 1),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: FilledButton.tonalIcon(
+              onPressed: selected.isEmpty ? null : () => _markSelectedRead(svc, {...selected}),
+              icon: const Icon(Icons.mark_chat_read_outlined),
+              label: const Text('Read', maxLines: 1),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                  foregroundColor: Theme.of(context).colorScheme.onError),
+              onPressed: selected.isEmpty ? null : () => _deleteSelected(svc, {...selected}, hasChats: hasChats),
+              icon: const Icon(Icons.delete_outline),
+              label: const Text('Delete', maxLines: 1),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -62,6 +144,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     final hasTexts = svc != null && isDefault == true;
     final view = !hasTexts ? _View.chats : (signedIn ? _view : _View.texts);
     final searchable = hasTexts && view != _View.chats;
+    final selected = searchable ? _selected : null;
 
     Widget body;
     if (svc != null && isDefault == null) {
@@ -87,137 +170,165 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     }
 
     final unread = (conversations.valueOrNull ?? const <ConversationSummary>[]).fold<int>(0, (n, c) => n + c.unread);
-    final Widget? fab = hasTexts
-        ? FloatingActionButton.extended(
-            heroTag: 'fab-messages',
-            onPressed: () => context.push(view == _View.chats ? '/messages/new-chat' : '/messages/new'),
-            icon: const Icon(Icons.edit_outlined),
-            label: Text(view == _View.chats ? 'New chat' : 'New message'),
-          )
-        : signedIn
+    final Widget? fab = selected != null
+        ? null
+        : hasTexts
             ? FloatingActionButton.extended(
                 heroTag: 'fab-messages',
-                onPressed: () => context.push('/messages/new-chat'),
+                onPressed: () => context.push(view == _View.chats ? '/messages/new-chat' : '/messages/new'),
                 icon: const Icon(Icons.edit_outlined),
-                label: const Text('New chat'),
+                label: Text(view == _View.chats ? 'New chat' : 'New message'),
               )
-            : null;
-    return Scaffold(
-      floatingActionButton: fab,
-      body: SafeArea(
-        bottom: false,
-        child: Column(children: [
-          TabTitle('Messages',
-              trailing: Row(mainAxisSize: MainAxisSize.min, children: [
-                if (hasTexts && view != _View.chats && unread > 0)
-                  IconButton(
-                    tooltip: 'Mark all as read',
-                    icon: const Icon(Icons.done_all),
-                    onPressed: () async {
-                      await svc.markAllRead();
-                      ref.read(messagesVersionProvider.notifier).state++;
-                    },
-                  ),
-                const ProfileButton(),
-              ])),
-          // Banners, switch, search and filters: never more than most of the
-          // screen (small phones, large text); they scroll if they need to.
-          LayoutBuilder(
-            builder: (context, box) => ConstrainedBox(
-              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
-              child: SingleChildScrollView(
-                child: Column(children: [
-                  if (setup != null && !setup.complete)
-                    Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16), child: SetupBanner(missing: setup.missingRequired)),
-                  if (ref.watch(relayWaitingProvider).isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: Material(
-                        color: AppColors.of(context).infoBg,
-                        borderRadius: BorderRadius.circular(16),
-                        child: ListTile(
-                          leading: Icon(Icons.laptop_outlined, color: AppColors.of(context).infoFg),
-                          title: Text(
-                              '${ref.watch(relayWaitingProvider).length == 1 ? 'A send' : '${ref.watch(relayWaitingProvider).length} sends'} from the web '
-                              'need you to tap Send',
-                              style: TextStyle(color: AppColors.of(context).infoFg, fontWeight: FontWeight.w700)),
-                          trailing: FilledButton.tonalIcon(
-                            onPressed: () {
-                              final waiting = ref.read(relayWaitingProvider);
-                              ref.read(relayWaitingProvider.notifier).state = waiting.skip(1).toList();
-                              context.push('/campaigns/${waiting.first}');
-                            },
-                            icon: const Icon(Icons.send_outlined),
-                            label: const Text('Open'),
+            : signedIn
+                ? FloatingActionButton.extended(
+                    heroTag: 'fab-messages',
+                    onPressed: () => context.push('/messages/new-chat'),
+                    icon: const Icon(Icons.edit_outlined),
+                    label: const Text('New chat'),
+                  )
+                : null;
+    return PopScope(
+      canPop: selected == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _selected = null);
+      },
+      child: Scaffold(
+        floatingActionButton: fab,
+        bottomNavigationBar: selected == null
+            ? null
+            : _selectionBar(svc!, selected, ref.watch(mergedInboxProvider).valueOrNull ?? const []),
+        body: SafeArea(
+          bottom: false,
+          child: Column(children: [
+            if (selected != null)
+              TabTitle('${selected.length} selected',
+                  trailing: IconButton(
+                      tooltip: 'Done',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => _selected = null)))
+            else
+              TabTitle('Messages',
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    if (searchable)
+                      IconButton(
+                        tooltip: 'Select',
+                        icon: const Icon(Icons.checklist),
+                        onPressed: () => setState(() => _selected = {}),
+                      ),
+                    if (hasTexts && view != _View.chats && unread > 0)
+                      IconButton(
+                        tooltip: 'Mark all as read',
+                        icon: const Icon(Icons.done_all),
+                        onPressed: () async {
+                          await svc.markAllRead();
+                          ref.read(messagesVersionProvider.notifier).state++;
+                        },
+                      ),
+                    const ProfileButton(),
+                  ])),
+            // Banners, switch, search and filters: never more than most of the
+            // screen (small phones, large text); they scroll if they need to.
+            LayoutBuilder(
+              builder: (context, box) => ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
+                child: SingleChildScrollView(
+                  child: Column(children: [
+                    if (setup != null && !setup.complete)
+                      Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: SetupBanner(missing: setup.missingRequired)),
+                    if (ref.watch(relayWaitingProvider).isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: Material(
+                          color: AppColors.of(context).infoBg,
+                          borderRadius: BorderRadius.circular(16),
+                          child: ListTile(
+                            leading: Icon(Icons.laptop_outlined, color: AppColors.of(context).infoFg),
+                            title: Text(
+                                '${ref.watch(relayWaitingProvider).length == 1 ? 'A send' : '${ref.watch(relayWaitingProvider).length} sends'} from the web '
+                                'need you to tap Send',
+                                style: TextStyle(color: AppColors.of(context).infoFg, fontWeight: FontWeight.w700)),
+                            trailing: FilledButton.tonalIcon(
+                              onPressed: () {
+                                final waiting = ref.read(relayWaitingProvider);
+                                ref.read(relayWaitingProvider.notifier).state = waiting.skip(1).toList();
+                                context.push('/campaigns/${waiting.first}');
+                              },
+                              icon: const Icon(Icons.send_outlined),
+                              label: const Text('Open'),
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                  // Android while another app handles texts: chats work here; offer the rest.
-                  if (svc != null && isDefault == false) _MakeDefaultStrip(svc: svc),
-                  if (hasTexts && signedIn)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: SegmentedButton<_View>(
-                        showSelectedIcon: false,
-                        segments: [
-                          const ButtonSegment(value: _View.all, icon: Icon(Icons.all_inbox_outlined), label: Text('All')),
-                          const ButtonSegment(value: _View.texts, icon: Icon(Icons.sms_outlined), label: Text('Texts')),
-                          ButtonSegment(
-                              value: _View.chats,
-                              icon: const Icon(Icons.forum_outlined),
-                              label: Text(unreadChats > 0 ? 'Chats · $unreadChats' : 'Chats')),
-                        ],
-                        selected: {view},
-                        onSelectionChanged: (v) => setState(() => _view = v.first),
+                    // Android while another app handles texts: chats work here; offer the rest.
+                    if (svc != null && isDefault == false) _MakeDefaultStrip(svc: svc),
+                    if (hasTexts && signedIn)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: SegmentedButton<_View>(
+                          showSelectedIcon: false,
+                          segments: [
+                            const ButtonSegment(
+                                value: _View.all, icon: Icon(Icons.all_inbox_outlined), label: Text('All')),
+                            const ButtonSegment(
+                                value: _View.texts, icon: Icon(Icons.sms_outlined), label: Text('Texts')),
+                            ButtonSegment(
+                                value: _View.chats,
+                                icon: const Icon(Icons.forum_outlined),
+                                label: Text(unreadChats > 0 ? 'Chats · $unreadChats' : 'Chats')),
+                          ],
+                          selected: {view},
+                          onSelectionChanged: (v) => setState(() => _view = v.first),
+                        ),
                       ),
-                    ),
-                  if (searchable) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                      child: TextField(
-                        decoration: const InputDecoration(prefixIcon: Icon(Icons.search), hintText: 'Search messages and people'),
-                        onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                    if (searchable) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                        child: TextField(
+                          decoration: const InputDecoration(
+                              prefixIcon: Icon(Icons.search), hintText: 'Search messages and people'),
+                          onChanged: (v) => setState(() => _query = v.trim().toLowerCase()),
+                        ),
                       ),
-                    ),
-                    SizedBox(
-                      height: 44,
-                      child: ListView(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(horizontal: 16),
-                          children: [
-                            for (final (f, label) in const [
-                              (_Filter.all, 'All'),
-                              (_Filter.unread, 'Unread'),
-                              (_Filter.campaign, 'Campaign replies')
-                            ])
-                              Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: ChoiceChip(
-                                  label: Text(label),
-                                  selected: _filter == f,
-                                  showCheckmark: false,
-                                  onSelected: (_) => setState(() => _filter = f),
+                      SizedBox(
+                        height: 44,
+                        child: ListView(
+                            scrollDirection: Axis.horizontal,
+                            padding: const EdgeInsets.symmetric(horizontal: 16),
+                            children: [
+                              for (final (f, label) in const [
+                                (_Filter.all, 'All'),
+                                (_Filter.unread, 'Unread'),
+                                (_Filter.campaign, 'Campaign replies')
+                              ])
+                                Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: ChoiceChip(
+                                    label: Text(label),
+                                    selected: _filter == f,
+                                    showCheckmark: false,
+                                    onSelected: (_) => setState(() => _filter = f),
+                                  ),
                                 ),
-                              ),
-                          ]),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                ]),
+                            ]),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
+                  ]),
+                ),
               ),
             ),
-          ),
-          Expanded(
-            child: Material(
-              color: AppColors.of(context).surface,
-              clipBehavior: Clip.antiAlias,
-              shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
-              child: body,
+            Expanded(
+              child: Material(
+                color: AppColors.of(context).surface,
+                clipBehavior: Clip.antiAlias,
+                shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(24))),
+                child: body,
+              ),
             ),
-          ),
-        ]),
+          ]),
+        ),
       ),
     );
   }
@@ -237,15 +348,22 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     bool fromCampaign(MergedEntry e) =>
         e.text?.addresses.any((a) => campaignNumbers.contains(normalizer.normalize(a).e164 ?? a)) ?? false;
     final shown = all.where((e) {
+      if (e.chat == null && _hiddenThreads.contains(e.text?.threadId)) return false;
       if (_filter == _Filter.unread && e.unread == 0) return false;
       if (_filter == _Filter.campaign && !fromCampaign(e)) return false;
       return _matchesQuery(e.title, e.snippet, e.text?.addresses ?? const []);
     }).toList();
+    _selectable = [
+      for (final e in shown)
+        if (e.text != null && !_hiddenThreads.contains(e.text!.threadId)) e.text!.threadId
+    ];
     if (shown.isEmpty) {
       return EmptyState(
         icon: Icons.chat_bubble_outline,
         title: all.isEmpty ? 'No conversations yet' : 'Nothing here',
-        text: all.isEmpty ? 'Texts and Contacts++ chats you send and receive appear here.' : 'Try another filter or search.',
+        text: all.isEmpty
+            ? 'Texts and Contacts++ chats you send and receive appear here.'
+            : 'Try another filter or search.',
       );
     }
     return RefreshIndicator(
@@ -253,10 +371,19 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
         ref.read(messagesVersionProvider.notifier).state++;
         await ref.read(chatsProvider.notifier).refresh();
       },
-      child: ListView.builder(
+      child: PagedListView(
+        physics: const AlwaysScrollableScrollPhysics(),
         padding: pagePadding(context, extra: fabClearance).copyWith(left: 0, right: 0, top: 6),
         itemCount: shown.length,
-        itemBuilder: (context, i) => _MergedTile(shown[i]),
+        itemBuilder: (context, i) {
+          final e = shown[i];
+          final threadId = _hiddenThreads.contains(e.text?.threadId) ? null : e.text?.threadId;
+          return _MergedTile(
+            e,
+            selected: _selected == null ? null : (threadId != null && _selected!.contains(threadId)),
+            onSelect: threadId == null ? null : () => _toggle(threadId),
+          );
+        },
       ),
     );
   }
@@ -267,6 +394,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     bool fromCampaign(ConversationSummary c) =>
         c.addresses.any((a) => campaignNumbers.contains(normalizer.normalize(a).e164 ?? a));
     final shown = all.where((c) {
+      if (_hiddenThreads.contains(c.threadId)) return false;
       if (_filter == _Filter.unread && c.unread == 0) return false;
       if (_filter == _Filter.campaign && !fromCampaign(c)) return false;
       return _matchesQuery(c.title, c.snippet, c.addresses);
@@ -278,71 +406,40 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
         text: all.isEmpty ? 'Texts you send and receive appear here.' : 'Try another filter or search.',
       );
     }
-    return ListView.builder(
+    _selectable = [for (final c in shown) c.threadId];
+    return PagedListView(
       padding: pagePadding(context, extra: fabClearance).copyWith(left: 0, right: 0, top: 6),
       itemCount: shown.length,
-      itemBuilder: (context, i) => ConversationTile(shown[i]),
+      itemBuilder: (context, i) => ConversationTile(
+        shown[i],
+        selected: _selected?.contains(shown[i].threadId),
+        onSelect: () => _toggle(shown[i].threadId),
+      ),
     );
   }
 }
 
-class ConversationTile extends ConsumerWidget {
-  const ConversationTile(this.c, {super.key});
+class ConversationTile extends StatelessWidget {
+  const ConversationTile(this.c, {super.key, this.selected, this.onSelect});
   final ConversationSummary c;
 
-  Future<void> _actions(BuildContext context, WidgetRef ref) async {
-    final svc = ref.read(messagesServiceProvider);
-    if (svc == null) return;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(leading: InitialsAvatar(c.title), title: Text(c.title)),
-          const Divider(),
-          if (c.unread > 0)
-            ListTile(
-                leading: const Icon(Icons.mark_chat_read_outlined),
-                title: const Text('Mark as read'),
-                onTap: () => Navigator.pop(ctx, 'read')),
-          ListTile(
-              leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
-              title: Text('Delete conversation', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
-              onTap: () => Navigator.pop(ctx, 'delete')),
-        ]),
-      ),
-    );
-    if (!context.mounted) return;
-    if (action == 'read') {
-      await svc.markRead(c.threadId);
-    } else if (action == 'delete') {
-      final ok = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text('Delete conversation with ${c.title}?'),
-          content: const Text('All its messages are deleted from this phone, also from other messaging apps.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton.icon(
-                onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.delete_outline), label: const Text('Delete')),
-          ],
-        ),
-      );
-      if (ok == true) await svc.deleteThread(c.threadId);
-    }
-    ref.read(messagesVersionProvider.notifier).state++;
-  }
+  /// Null when not selecting; long-press (or Select) starts selecting.
+  final bool? selected;
+  final VoidCallback? onSelect;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final unread = c.unread > 0;
     final muted = AppColors.of(context).muted;
+    final on = selected;
     return InkWell(
-      onTap: () => context.push('/messages/thread/${c.threadId}'),
-      onLongPress: () => _actions(context, ref),
-      child: Padding(
+      onTap: on != null ? onSelect : () => context.push('/messages/thread/${c.threadId}'),
+      onLongPress: on != null ? null : onSelect,
+      child: Ink(
+        color: on == true ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.08) : null,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(children: [
-          InitialsAvatar(c.title, size: 48),
+          on != null ? _SelectBox(on, onSelect) : InitialsAvatar(c.title, size: 48),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -370,11 +467,11 @@ class ConversationTile extends ConsumerWidget {
                   Container(
                     margin: const EdgeInsets.only(left: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration:
-                        BoxDecoration(color: Theme.of(context).colorScheme.primary, borderRadius: BorderRadius.circular(999)),
+                    decoration: BoxDecoration(
+                        color: Theme.of(context).colorScheme.primary, borderRadius: BorderRadius.circular(999)),
                     child: Text('${c.unread}',
-                        style:
-                            TextStyle(color: Theme.of(context).colorScheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
+                        style: TextStyle(
+                            color: Theme.of(context).colorScheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
               ]),
             ]),
@@ -388,13 +485,19 @@ class ConversationTile extends ConsumerWidget {
 /// One person in All: their latest message, marked SMS or Chat, and both
 /// unread counts together. Opens one timeline with texts and chats.
 class _MergedTile extends StatelessWidget {
-  const _MergedTile(this.e);
+  const _MergedTile(this.e, {this.selected, this.onSelect});
   final MergedEntry e;
+
+  /// Null when not selecting. Chat-only rows can't be selected (their
+  /// texts are what gets deleted), so they show a greyed box.
+  final bool? selected;
+  final VoidCallback? onSelect;
 
   void _open(BuildContext context) {
     final t = e.text, c = e.chat;
     if (t != null) {
-      context.push(Uri(path: '/messages/thread/${t.threadId}', queryParameters: c == null ? null : {'chat': c.id}).toString());
+      context.push(
+          Uri(path: '/messages/thread/${t.threadId}', queryParameters: c == null ? null : {'chat': c.id}).toString());
     } else {
       context.push(Uri(path: '/messages/chat/${c!.id}', queryParameters: {'title': c.title}).toString());
     }
@@ -406,27 +509,33 @@ class _MergedTile extends StatelessWidget {
     final muted = AppColors.of(context).muted;
     final scheme = Theme.of(context).colorScheme;
     final chat = e.latestSource == MessageSource.chat;
+    final on = selected;
     return InkWell(
-      onTap: () => _open(context),
-      child: Padding(
+      onTap: on != null ? onSelect : () => _open(context),
+      onLongPress: on != null ? null : onSelect,
+      child: Ink(
+        color: on == true ? scheme.primary.withValues(alpha: 0.08) : null,
         padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
         child: Row(children: [
-          Stack(clipBehavior: Clip.none, children: [
-            InitialsAvatar(e.title, size: 48),
-            if (e.chat != null)
-              Positioned(
-                right: -2,
-                bottom: -2,
-                child: Container(
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                      color: scheme.tertiary,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: AppColors.of(context).surface, width: 2)),
-                  child: Icon(Icons.forum, size: 11, color: scheme.onTertiary),
+          if (on != null)
+            _SelectBox(on, onSelect)
+          else
+            Stack(clipBehavior: Clip.none, children: [
+              InitialsAvatar(e.title, size: 48),
+              if (e.chat != null)
+                Positioned(
+                  right: -2,
+                  bottom: -2,
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                        color: scheme.tertiary,
+                        shape: BoxShape.circle,
+                        border: Border.all(color: AppColors.of(context).surface, width: 2)),
+                    child: Icon(Icons.forum, size: 11, color: scheme.onTertiary),
+                  ),
                 ),
-              ),
-          ]),
+            ]),
           const SizedBox(width: 12),
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -443,7 +552,8 @@ class _MergedTile extends StatelessWidget {
               Row(children: [
                 Tooltip(
                   message: chat ? 'Latest message: Contacts++ chat' : 'Latest message: SMS',
-                  child: Icon(chat ? Icons.forum_outlined : Icons.sms_outlined, size: 15, color: chat ? scheme.tertiary : muted),
+                  child: Icon(chat ? Icons.forum_outlined : Icons.sms_outlined,
+                      size: 15, color: chat ? scheme.tertiary : muted),
                 ),
                 const SizedBox(width: 5),
                 Expanded(
@@ -460,8 +570,8 @@ class _MergedTile extends StatelessWidget {
                     margin: const EdgeInsets.only(left: 8),
                     padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                     decoration: BoxDecoration(color: scheme.primary, borderRadius: BorderRadius.circular(999)),
-                    child:
-                        Text('${e.unread}', style: TextStyle(color: scheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
+                    child: Text('${e.unread}',
+                        style: TextStyle(color: scheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
               ]),
             ]),
@@ -470,6 +580,19 @@ class _MergedTile extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The tick in place of the avatar while selecting; greyed when it can't be picked.
+class _SelectBox extends StatelessWidget {
+  const _SelectBox(this.value, this.onChanged);
+  final bool value;
+  final VoidCallback? onChanged;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+        dimension: 48,
+        child: Checkbox(value: value, onChanged: onChanged == null ? null : (_) => onChanged!()),
+      );
 }
 
 /// Chats while signed out (iPhone; Android while another app handles texts):
