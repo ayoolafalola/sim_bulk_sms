@@ -129,7 +129,8 @@ print(res.json()["data"]["messages"][0]["id"])</code></pre></div>
     "batch_id": "9f1c…",
     "messages": [
       { "id": "01933a…", "to": "+2348030000000", "reference": "order-42", "status": "queued",
-        "channel": null, "error_code": null, "created_at": "2026-11-11 10:00:00", "result_at": null }
+        "channel": null, "error_code": null, "error": null, "sim": null,
+        "created_at": "2026-11-11 10:00:00", "result_at": null }
     ],
     "rejected": [ { "index": 3, "reason": "invalid_number" } ]
   }
@@ -142,9 +143,9 @@ print(res.json()["data"]["messages"][0]["id"])</code></pre></div>
   <tr><th>Status</th><th>Meaning</th></tr>
   <tr><td><code>queued</code></td><td>Waiting for your phone.</td></tr>
   <tr><td><code>claimed</code></td><td>Your phone has it and is sending it.</td></tr>
-  <tr><td><code>sent</code></td><td>Your phone sent it. <code>channel</code> says how: <code>sms</code> or <code>chat</code> (Contacts++).</td></tr>
+  <tr><td><code>sent</code></td><td>Your phone sent it. <code>channel</code> says how: <code>sms</code> or <code>chat</code> (Contacts++), and <code>sim</code> which SIM it went from, e.g. <code>"SIM 1 · MTN NG"</code>.</td></tr>
   <tr><td><code>delivered</code></td><td>The carrier confirmed delivery (not every carrier reports this).</td></tr>
-  <tr><td><code>failed</code></td><td>It couldn't be sent; see <code>error_code</code>.</td></tr>
+  <tr><td><code>failed</code></td><td>It couldn't be sent, or the carrier couldn't deliver it: <code>error_code</code> is the short code and <code>error</code> says why in words, with the network's own code.</td></tr>
   <tr><td><code>opted_out</code></td><td>This person opted out of your messages, so it wasn't sent.</td></tr>
   <tr><td><code>expired</code></td><td>No phone picked it up within 24 hours (phone off, signed out, or no connection).</td></tr>
   <tr><td><code>cancelled</code></td><td>Cancelled in the web app before it was sent.</td></tr>

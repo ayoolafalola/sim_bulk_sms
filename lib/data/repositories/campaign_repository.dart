@@ -34,7 +34,8 @@ CampaignRecipient recipientFromRow(Map<String, Object?> r) => CampaignRecipient(
     renderedMessage: r['rendered_message'] as String,
     status: recipientStatusFromDb(r['status'] as String), attemptCount: r['attempt_count'] as int,
     channel: messageChannelFromDb(r['channel'] as String?), email: r['email_snapshot'] as String?,
-    subject: r['rendered_subject'] as String?);
+    subject: r['rendered_subject'] as String?, sim: r['last_sim'] as String?,
+    errorMessage: r['last_error_message'] as String?);
 
 class CampaignRepository {
   CampaignRepository(this._db);
@@ -232,6 +233,16 @@ class CampaignRepository {
   }
 
   Future<void> delete(int id) => _db.delete('campaigns', where: 'id = ?', whereArgs: [id]);
+
+  /// Deletes several campaigns together, with their recipients and history.
+  Future<void> deleteAll(Iterable<int> ids) => _db.transaction((txn) async {
+        for (final id in ids) {
+          await txn.delete('campaigns', where: 'id = ?', whereArgs: [id]);
+        }
+      });
+
+  /// Every campaign, drafts included.
+  Future<int> count() async => Sqflite.firstIntValue(await _db.rawQuery('SELECT COUNT(*) FROM campaigns')) ?? 0;
 
   /// Campaigns that count towards the free plan: everything you saved or resent, but not
   /// drafts and not the runs a schedule creates. [excludeId] is the one being saved.

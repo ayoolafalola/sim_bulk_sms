@@ -67,11 +67,15 @@ class AndroidSmsService implements SmsCapabilityService {
           errorCode: caps.blocker.name, errorMessage: caps.messageForUser);
     }
     try {
-      final stored = await _methods.invokeMethod<num>('sendTextMessage', {
+      final res = await _methods.invokeMethod<Object?>('sendTextMessage', {
         'recipientId': r.campaignRecipientId, 'attemptId': r.attemptId,
         'phone': r.phoneE164, 'body': r.body, 'subscriptionId': r.subscriptionId,
       });
-      return SmsOperationResult(RecipientStatus.submitted, storedMessageId: stored?.toInt()); // NOT sent yet
+      // The stored row's id, and the SIM it went from.
+      final m = res is Map ? res : const {};
+      final stored = res is num ? res : m['row'] as num?;
+      return SmsOperationResult(RecipientStatus.submitted, // NOT sent yet
+          storedMessageId: stored?.toInt(), sim: m['sim'] as String?);
     } on PlatformException catch (e) {
       return SmsOperationResult(RecipientStatus.failed, errorCode: e.code, errorMessage: e.message);
     }

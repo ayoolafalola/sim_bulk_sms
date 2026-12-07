@@ -42,6 +42,9 @@ void main() {
     // v3: settings table and pause columns.
     expect(await SettingsRepository(db).load(), isA<SendSettings>());
     expect(old.pausedReason, isNull);
+    // v12: which SIM sent each text.
+    expect(await db.query('send_attempts', columns: ['sim']), isEmpty);
+    expect(await db.query('campaign_recipients', columns: ['last_sim']), isEmpty);
   });
 
   test('a v2 database upgrades to the current version: settings default, campaigns kept', () async {

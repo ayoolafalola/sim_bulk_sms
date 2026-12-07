@@ -58,7 +58,8 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
                     } else if (!op.failed) {
                         op.failed = true; ops.remove(attemptId)
                         op.row?.let { MessageStore.markFailed(c, it, resultCode) }
-                        emit("sendFailed", op.recipientId, attemptId, mapError(resultCode), "SMS send failed")
+                        emit("sendFailed", op.recipientId, attemptId, mapError(resultCode),
+                            SendFailure.describe(resultCode, i.getIntExtra("errorCode", -1)))
                     }
                 }
             }
@@ -90,8 +91,9 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
         if (sink == null) return
         for (d in CampaignDeliveryReports.takeFinished(ctx)) {
             if (d.delivered) emit("deliveryReported", d.recipientId, d.attemptId)
-            else emit("deliveryFailed", d.recipientId, d.attemptId, "not_delivered",
-                "Sent, but the carrier could not deliver it")
+            else emit("deliveryFailed", d.recipientId, d.attemptId,
+                d.status?.let { "not_delivered_$it" } ?: "not_delivered",
+                DeliveryStatus.describe(d.status, d.format))
         }
     }
 
@@ -153,6 +155,26 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
         } catch (e: SecurityException) { emptyList() }
     }
 
+    /**
+     * The SIM a text goes from, for reports: "SIM 1 · MTN NG". Without a SIM
+     * chosen it is the phone's default SIM for texts. The SIM's own number is
+     * never read.
+     */
+    private fun simLabel(subId: Int?): String? = runCatching {
+        val id = subId ?: if (Build.VERSION.SDK_INT >= 22) SubscriptionManager.getDefaultSmsSubscriptionId() else -1
+        val info = subscriptions().firstOrNull { it["id"] == id } // with the Phone permission
+        val slot = (info?.get("slot") as? Int)
+            ?: if (Build.VERSION.SDK_INT >= 29 && id >= 0) SubscriptionManager.getSlotIndex(id) else -1
+        val tm = ctx.getSystemService(TelephonyManager::class.java)
+        val carrier = (info?.get("carrier") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: (if (id >= 0 && Build.VERSION.SDK_INT >= 24) tm?.createForSubscriptionId(id) else tm)
+                ?.simOperatorName?.trim()?.takeIf { it.isNotEmpty() }
+        // The name given to the SIM in Settings, when it says more than "SIM 1" or the carrier.
+        val name = (info?.get("label") as? String)?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(carrier, true) && !Regex("(?i)sim ?\\d*").matches(it) }
+        listOfNotNull(if (slot >= 0) "SIM ${slot + 1}" else null, carrier, name).joinToString(" · ").ifEmpty { null }
+    }.getOrNull()
+
     private fun manager(subId: Int?): SmsManager {
         val base = if (Build.VERSION.SDK_INT >= 31) ctx.getSystemService(SmsManager::class.java)
                    else @Suppress("DEPRECATION") SmsManager.getDefault()
@@ -204,7 +226,7 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
             else mgr.sendMultipartTextMessage(phone, null, parts, sent, deliv)
             // Accepted by the API only; the outcome arrives via callbacks. The stored row's id
             // lets the app label this text in the person's conversation.
-            result.success(row?.lastPathSegment?.toLongOrNull())
+            result.success(mapOf("row" to row?.lastPathSegment?.toLongOrNull(), "sim" to simLabel(subId)))
         } catch (e: SecurityException) {
             ops.remove(attemptId)?.row?.let { MessageStore.markFailed(ctx, it, -1) }; result.error("permission_denied", "Security exception", null)
         } catch (e: IllegalArgumentException) {

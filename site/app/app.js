@@ -347,7 +347,7 @@ async function viewSend1(id) {
     return data;
   };
   const rows = jobs => jobs.map(j => html`<li><span class="avatar">${initials(j.name || j.to)}</span>
-    <span class="grow"><strong class="ellipsis">${j.name || j.to}</strong><br><span class="small muted">${j.to}${j.channel ? ` · ${j.channel === 'chat' ? 'Contacts++ chat' : 'text'}` : ''}${j.error_code ? ` · ${j.error_code}` : ''}</span></span>
+    <span class="grow"><strong class="ellipsis">${j.name || j.to}</strong><br><span class="small muted">${j.to}${j.channel ? ` · ${j.channel === 'chat' ? 'Contacts++ chat' : 'text'}` : ''}${j.sim ? ` · from ${j.sim}` : ''}${j.error || j.error_code ? html`<br><span class="error">${j.error || j.error_code}</span>` : ''}</span></span>
     ${statusTag(j.status)}</li>`.s).join('');
   try {
     const data = await head();

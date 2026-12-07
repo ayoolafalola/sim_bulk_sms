@@ -37,6 +37,15 @@ class AttemptRepository {
   Future<void> setSentBody(int attemptId, String body) =>
       _db.update('send_attempts', {'sent_body': body}, where: 'id = ?', whereArgs: [attemptId]);
 
+  /// The SIM a text went from, on the attempt and on its recipient.
+  Future<void> setSim(int attemptId, String sim) => _db.transaction((txn) async {
+        await txn.update('send_attempts', {'sim': sim}, where: 'id = ?', whereArgs: [attemptId]);
+        await txn.rawUpdate(
+            'UPDATE campaign_recipients SET last_sim = ? WHERE id = '
+            '(SELECT campaign_recipient_id FROM send_attempts WHERE id = ?)',
+            [sim, attemptId]);
+      });
+
   /// Stores the provider's id for a sent email (e.g. Mailgun's message id).
   Future<void> setOperationId(int attemptId, String id) =>
       _db.update('send_attempts', {'native_operation_id': id}, where: 'id = ?', whereArgs: [attemptId]);

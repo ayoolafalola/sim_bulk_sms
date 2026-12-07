@@ -190,7 +190,7 @@ class RelayRunner {
   /// Tells Contacts++ what happened to each text since the last report.
   Future<int> reportResults() async {
     final rows = await db.rawQuery('''
-      SELECT l.job_id, l.reported, r.status, r.last_error_code,
+      SELECT l.job_id, l.reported, r.status, r.last_error_code, r.last_error_message, r.last_sim,
         (SELECT a.platform FROM send_attempts a WHERE a.campaign_recipient_id = r.id
           ORDER BY a.attempt_number DESC LIMIT 1) AS platform
       FROM relay_links l JOIN campaign_recipients r ON r.id = l.campaign_recipient_id''');
@@ -212,7 +212,11 @@ class RelayRunner {
         'id': r['job_id'],
         'status': status,
         'channel': _channel(r['platform']),
-        if (r['last_error_code'] != null && status == 'failed') 'error_code': '${r['last_error_code']}',
+        if (r['last_error_code'] != null && status == 'failed') 'error_code': _cut('${r['last_error_code']}', 40),
+        // Why, in words, so staff can follow a failing number or SIM up.
+        if (r['last_error_message'] != null && status == 'failed') 'error': _cut('${r['last_error_message']}', 255),
+        // Which SIM it went from ("SIM 1 · MTN NG"), to track each SIM's sending.
+        if (r['last_sim'] != null) 'sim': _cut('${r['last_sim']}', 60),
       });
     }
     if (results.isEmpty) return 0;
@@ -226,6 +230,8 @@ class RelayRunner {
     await b.commit(noResult: true);
     return results.length;
   }
+
+  static String _cut(String s, int max) => s.length <= max ? s : s.substring(0, max);
 
   static String _channel(Object? platform) => platform == 'contacts_chat' ? 'chat' : 'sms';
 }

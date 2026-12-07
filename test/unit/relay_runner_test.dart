@@ -79,6 +79,30 @@ void main() {
     expect(await runner.reportResults(), 0);
   });
 
+  test('results say which SIM sent each text, and why one failed', () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', jobs: [
+        RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi'),
+        RelayJob(id: 'j2', to: '+2348032222222', body: 'Hi'),
+      ]),
+    ];
+    final id = (await runner.claim()).single;
+    final rows = await campaigns.recipients(id);
+    await db.update('campaign_recipients', {'status': 'sent', 'last_sim': 'SIM 1 · MTN NG'},
+        where: 'id = ?', whereArgs: [rows[0].id]);
+    await db.update('campaign_recipients', {
+      'status': 'failed', 'last_sim': 'SIM 2 · Airtel', 'last_error_code': 'no_service',
+      'last_error_message': 'No mobile signal (code 4)',
+    }, where: 'id = ?', whereArgs: [rows[1].id]);
+
+    await runner.reportResults();
+    expect(transport.reports, [
+      {'id': 'j1', 'status': 'sent', 'channel': 'sms', 'sim': 'SIM 1 · MTN NG'},
+      {'id': 'j2', 'status': 'failed', 'channel': 'sms', 'error_code': 'no_service',
+        'error': 'No mobile signal (code 4)', 'sim': 'SIM 2 · Airtel'},
+    ]);
+  });
+
   test('claimed texts that never started sending are picked up again', () async {
     transport.waiting = [
       const RelayBatch(id: 'b1', name: 'Choir', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),

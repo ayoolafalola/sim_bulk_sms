@@ -244,6 +244,7 @@ class SendOrchestrator {
             body: body,
             subscriptionId: sim));
         if (res.storedMessageId != null) await attempts.linkStoredMessage(attemptId, res.storedMessageId!);
+        if (res.sim != null) await attempts.setSim(attemptId, res.sim!);
         if (res.status == RecipientStatus.failed) {
           await attempts.applyResult(attemptId, RecipientStatus.failed,
               errorCode: res.errorCode, errorMessage: res.errorMessage);

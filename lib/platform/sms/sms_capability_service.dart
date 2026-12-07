@@ -57,12 +57,14 @@ class SmsEvent {
 /// Android: `submitted` now, final result arrives via [events].
 /// iOS: `awaitingUserAction` now; composer result arrives via [events].
 class SmsOperationResult {
-  const SmsOperationResult(this.status, {this.errorCode, this.errorMessage, this.storedMessageId});
+  const SmsOperationResult(this.status, {this.errorCode, this.errorMessage, this.storedMessageId, this.sim});
   final RecipientStatus status;
   final String? errorCode;
   final String? errorMessage;
   /// Android default messaging app: the text's row in the phone's message store.
   final int? storedMessageId;
+  /// The SIM it went from, e.g. "SIM 1 · MTN NG" (Android; null when unknown).
+  final String? sim;
 }
 
 abstract class SmsCapabilityService {

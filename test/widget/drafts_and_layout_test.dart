@@ -188,4 +188,85 @@ void main() {
     // Clear of the 48 px bar and of the floating "New campaign" button above it.
     expect(last.bottom, lessThanOrEqualTo(1500 / 3 - 48 - 56));
   });
+
+  testWidgets('select several campaigns, or all, and delete them with Undo; still-sending ones are kept', (t) async {
+    await openDb(t);
+    await t.runAsync(() async {
+      final repo = CampaignRepository(db);
+      await repo.createDraft(name: 'Draft one', template: 'Hi', platform: 'android');
+      await repo.createDraft(name: 'Draft two', template: 'Hi', platform: 'android');
+      await repo.setStatus(await repo.createDraft(name: 'Harvest', template: 'Hi', platform: 'android'),
+          CampaignStatus.completed);
+      await repo.setStatus(await repo.createDraft(name: 'Sending now', template: 'Hi', platform: 'android'),
+          CampaignStatus.running);
+    });
+    await app(t, '/');
+    await settle(t, until: find.text('Draft one'));
+
+    // Long-press starts picking; the sending one can't be picked.
+    await t.longPress(find.text('Draft one'));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.text('New campaign'), findsNothing);
+    await t.tap(find.text('Sending now'));
+    await t.pump();
+    expect(find.text('1 selected'), findsOneWidget);
+    expect(find.textContaining('still sending'), findsOneWidget);
+
+    await t.tap(find.text('Select all'));
+    await t.pump();
+    expect(find.text('3 selected'), findsOneWidget);
+    await t.tap(find.text('Delete (3)'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500)); // the snackbar slides in
+    expect(find.text('3 campaigns deleted'), findsOneWidget);
+    expect(find.text('Draft one'), findsNothing);
+    expect(find.text('Sending now'), findsOneWidget);
+
+    await t.tap(find.text('Undo'));
+    await settle(t, until: find.text('Draft one'));
+    expect((await campaigns(t)).length, 4);
+
+    // This time for real.
+    await t.longPress(find.text('Draft one'));
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Select all'));
+    await t.pump();
+    await t.tap(find.text('Delete (3)'));
+    await t.pump();
+    ScaffoldMessenger.of(t.element(find.text('3 campaigns deleted'))).hideCurrentSnackBar();
+    await settle(t);
+    expect((await campaigns(t)).map((c) => c.name), ['Sending now']);
+  });
+
+  testWidgets('campaigns load page by page as you scroll; Select all covers the ones not loaded yet', (t) async {
+    await openDb(t);
+    await t.runAsync(() async {
+      for (var i = 1; i <= 45; i++) {
+        await CampaignRepository(db).createDraft(name: 'Plan $i', template: 'Hi', platform: 'android');
+      }
+    });
+    await app(t, '/');
+    await settle(t, until: find.text('Plan 45'));
+    expect(find.text('Plan 25', skipOffstage: false), findsNothing); // only the first page
+
+    // Scrolling down brings in the next page by itself.
+    final list = find.descendant(of: find.byType(DashboardScreen), matching: find.byType(Scrollable)).first;
+    for (var i = 0; i < 40 && find.text('Plan 25').evaluate().isEmpty; i++) {
+      await t.drag(list, const Offset(0, -300));
+      await settle(t);
+    }
+    await t.ensureVisible(find.text('Plan 25'));
+    await t.pump();
+    expect(find.text('Plan 25'), findsOneWidget);
+
+    // Select all picks all 45, including the page not loaded yet.
+    await t.longPress(find.text('Plan 25'));
+    await t.pump(const Duration(milliseconds: 500));
+    await t.tap(find.text('Select all'));
+    await settle(t, until: find.text('45 selected'));
+    expect(find.text('45 selected'), findsOneWidget);
+    expect(find.text('Delete (45)'), findsOneWidget);
+    expect(find.text('Clear'), findsOneWidget);
+  });
 }

@@ -79,6 +79,23 @@ void main() {
     expect(find.text('I checked: it was sent'), findsOneWidget);
   });
 
+  testWidgets('the report shows which SIM sent each text, totals per SIM, and why one failed', (t) async {
+    CampaignRecipient sent(int id, RecipientStatus s, String sim, {String? why}) => CampaignRecipient(
+        id: id, campaignId: 1, name: 'R$id', phone: '+100$id', renderedMessage: 'Hi', status: s, attemptCount: 1,
+        sim: sim, errorMessage: why);
+    await t.pumpWidget(host(CampaignStatus.partiallyCompleted, [
+      sent(1, RecipientStatus.delivered, 'SIM 1 · MTN NG'),
+      sent(2, RecipientStatus.delivered, 'SIM 1 · MTN NG'),
+      sent(3, RecipientStatus.failed, 'SIM 2 · Airtel', why: 'No mobile signal (code 4)'),
+    ], androidOk));
+    await t.pumpAndSettle();
+    expect(find.text('By SIM'), findsOneWidget);
+    expect(find.text('SIM 1 · MTN NG · 2 texts · 2 delivered'), findsOneWidget);
+    expect(find.text('SIM 2 · Airtel · 1 text · 1 failed'), findsOneWidget);
+    await t.scrollUntilVisible(find.text('No mobile signal (code 4)'), 200);
+    expect(find.text('+1003 · from SIM 2 · Airtel'), findsOneWidget);
+  });
+
   testWidgets('plan summary names unresolved variables', (t) async {
     final plan = buildSnapshotPlan(template: 'Hi {event_name}',
         contacts: const [Contact(name: 'Ada', phoneRaw: '+2341', phoneNormalized: '+2341')], suppressedE164: {});

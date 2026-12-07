@@ -50,8 +50,9 @@ class FakeSms implements SmsCapabilityService {
     return onSend != null ? onSend!(r) : Future.value(const SmsOperationResult(RecipientStatus.submitted));
   }
 
-  void emit(String type, SmsSendRequest r, {String? code}) => controller
-      .add(SmsEvent(type: type, campaignRecipientId: r.campaignRecipientId, attemptId: r.attemptId, errorCode: code));
+  void emit(String type, SmsSendRequest r, {String? code, String? message}) => controller.add(SmsEvent(
+      type: type, campaignRecipientId: r.campaignRecipientId, attemptId: r.attemptId, errorCode: code,
+      errorMessage: message));
 }
 
 void main() {
@@ -143,6 +144,28 @@ void main() {
           columns: ['last_error_code'], where: "campaign_id = ? AND status = 'failed'", whereArgs: [id]);
       expect(failed.single['last_error_code'], 'not_delivered');
       expect((await campaigns.get(id))!.status, CampaignStatus.partiallyCompleted);
+    });
+
+    test('each text records the SIM it went from, and a failed one says why', () async {
+      final id = await makeCampaign(2);
+      var i = 0;
+      sms.onSend = (r) async {
+        i++;
+        sms.emit('sendSucceeded', r);
+        if (i == 2) {
+          sms.emit('deliveryFailed', r,
+              code: 'not_delivered_65', message: 'Sent, but not delivered: the phone reported an error (carrier code 0x65)');
+        }
+        return SmsOperationResult(RecipientStatus.submitted, sim: i == 1 ? 'SIM 1 · MTN NG' : 'SIM 2 · Airtel');
+      };
+      await orch.runAndroid(id);
+      await settle();
+      final rs = await campaigns.recipients(id);
+      expect(rs.map((r) => r.sim), ['SIM 1 · MTN NG', 'SIM 2 · Airtel']);
+      expect(rs.last.status, RecipientStatus.failed);
+      expect(rs.last.errorMessage, contains('carrier code 0x65'));
+      final attempt = await db.query('send_attempts', columns: ['sim'], orderBy: 'id');
+      expect(attempt.map((a) => a['sim']), ['SIM 1 · MTN NG', 'SIM 2 · Airtel']);
     });
 
     test('a delivery report that comes after the app restarted is still recorded', () async {

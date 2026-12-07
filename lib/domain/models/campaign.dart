@@ -39,8 +39,12 @@ class CampaignRecipient {
   const CampaignRecipient({
     required this.id, required this.campaignId, this.contactId, required this.name,
     required this.phone, required this.renderedMessage, required this.status, required this.attemptCount,
-    this.channel = MessageChannel.sms, this.email, this.subject,
+    this.channel = MessageChannel.sms, this.email, this.subject, this.sim, this.errorMessage,
   });
+  /// The SIM the latest attempt went from ("SIM 1 · MTN NG"), when known.
+  final String? sim;
+  /// Why the latest attempt failed, as the phone or carrier reported it.
+  final String? errorMessage;
   final int id, campaignId, attemptCount;
   final int? contactId;
   /// E.164 number; may be empty on an email row.

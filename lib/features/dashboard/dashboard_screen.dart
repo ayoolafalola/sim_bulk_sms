@@ -12,77 +12,300 @@ import '../../domain/services/schedule_calculator.dart';
 import '../../platform/sms/sms_capability_service.dart';
 import '../campaigns/campaign_labels.dart';
 import '../common/page_layout.dart';
+import '../common/paged_list.dart';
 import '../common/ui.dart';
 import '../birthdays/birthday_wishes_screen.dart';
 import '../setup/setup_banner.dart';
 
 /// The Campaigns tab (home): this week at a glance, what's scheduled, drafts
 /// and recent sends with progress. One button to start a new campaign.
-class DashboardScreen extends ConsumerWidget {
+/// Long-press a campaign (or tap Select) to pick several, or all, and delete
+/// them with Undo. Campaigns still sending can't be picked: stop them first.
+class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+  Set<int>? _selected; // null = not selecting
+  List<int> _selectable = const [];
+  bool _more = false; // campaigns not loaded yet
+  bool _selectAll = false; // Select all: also pick each page as it loads
+  final _scroll = ScrollController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scroll.addListener(_maybeMore);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Near the end of the list, load the next page of campaigns (once at a time).
+  void _maybeMore() {
+    final s = ref.read(dashboardStatsProvider).valueOrNull;
+    if (s == null || !_scroll.hasClients || s.recent.length >= s.totalCampaigns) return;
+    final limit = ref.read(dashboardCampaignLimitProvider.notifier);
+    if (s.recent.length < limit.state) return; // the last page is still loading
+    if (_scroll.position.extentAfter < 600) limit.state += dashboardCampaignPage;
+  }
+
+  static const _live = {CampaignStatus.running, CampaignStatus.awaitingUserAction};
+  static bool _canDelete(Campaign c) => !_live.contains(c.status);
+
+  void _toggle(Campaign c) {
+    if (!_canDelete(c)) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('This campaign is still sending. Stop it first to delete it.')));
+      return;
+    }
+    setState(() {
+      final s = _selected ??= {};
+      if (!s.remove(c.id)) {
+        s.add(c.id);
+      } else {
+        _selectAll = false; // a choice made by hand stands
+      }
+    });
+  }
+
+  /// Hidden at once; really deleted when the Undo snackbar closes.
+  void _deleteSelected(Set<int> ids) {
+    final pending = ref.read(pendingCampaignDeletesProvider.notifier);
+    final repo = ref.read(campaignRepositoryProvider);
+    final version = ref.read(dataVersionProvider.notifier);
+    pending.state = {...pending.state, ...ids};
+    setState(() => _selected = null);
+    final n = ids.length;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(n == 1 ? 'Campaign deleted' : '$n campaigns deleted'),
+        action: SnackBarAction(label: 'Undo', onPressed: () {}),
+      )).closed.then((reason) async {
+        if (reason != SnackBarClosedReason.action) await repo.deleteAll(ids);
+        pending.state = {...pending.state}..removeAll(ids);
+        version.state++;
+      });
+  }
+
+  /// Everything, including campaigns further down that haven't loaded yet.
+  void _pickAll(Set<int> selected) {
+    final s = ref.read(dashboardStatsProvider).valueOrNull;
+    if (s != null && _more) {
+      _selectAll = true;
+      ref.read(dashboardCampaignLimitProvider.notifier).state = s.totalCampaigns;
+    }
+    setState(() => _selected = {...selected, ..._selectable});
+  }
+
+  Widget _selectionBar(Set<int> selected) {
+    final allSelected = _selectable.isNotEmpty && !_more && selected.containsAll(_selectable);
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Row(children: [
+          Expanded(
+            child: OutlinedButton(
+              onPressed: () => allSelected
+                  ? setState(() {
+                      _selectAll = false;
+                      _selected = {};
+                    })
+                  : _pickAll(selected),
+              child: Text(allSelected ? 'Clear' : 'Select all', maxLines: 1),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                  backgroundColor: Theme.of(context).colorScheme.error,
+                  foregroundColor: Theme.of(context).colorScheme.onError),
+              // While Select all is still loading the rest, wait for it.
+              onPressed: selected.isEmpty || _selectAll ? null : () => _deleteSelected({...selected}),
+              icon: const Icon(Icons.delete_outline),
+              label: Text(selected.isEmpty ? 'Delete' : 'Delete (${selected.length})', maxLines: 1),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final stats = ref.watch(dashboardStatsProvider);
     final caps = ref.watch(capabilitiesProvider).valueOrNull;
     final setup = ref.watch(setupStatusProvider).valueOrNull;
     final schedules = ref.watch(schedulesProvider).valueOrNull ?? const <ScheduleListItem>[];
     final settings = ref.watch(sendSettingsProvider).valueOrNull;
+    final loaded = stats.valueOrNull;
+    if (_selectAll && _selected != null && loaded != null) {
+      final hidden = ref.read(pendingCampaignDeletesProvider);
+      _selected!.addAll([
+        for (final c in loaded.recent)
+          if (_canDelete(c) && !hidden.contains(c.id)) c.id
+      ]);
+      if (loaded.recent.length >= loaded.totalCampaigns) _selectAll = false;
+    }
+    if (_selected == null) _selectAll = false;
+    // Worked out before the selection bar is built, which reads them.
+    if (loaded != null) {
+      final hidden = ref.watch(pendingCampaignDeletesProvider);
+      _selectable = [
+        for (final c in loaded.recent)
+          if (_canDelete(c) && !hidden.contains(c.id)) c.id
+      ];
+      _more = loaded.recent.length < loaded.totalCampaigns;
+    }
+    final selected = _selected;
 
-    return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
-        // Tabs stay alive side by side under the shell: each FAB needs its own hero tag.
-        heroTag: 'fab-campaigns',
-        onPressed: () => context.push('/campaigns/new'),
-        icon: const Icon(Icons.add),
-        label: const Text('New campaign'),
-      ),
-      body: SafeArea(
-        bottom: false,
-        child: stats.when(
-          loading: () => const Center(child: CircularProgressIndicator()),
-          error: (e, _) => Center(
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
-              const Text('Could not load your campaigns.'),
-              const SizedBox(height: 12),
-              FilledButton.tonalIcon(
-                onPressed: () => ref.invalidate(dashboardStatsProvider),
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try again'),
+    return PopScope(
+      canPop: selected == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _selected = null);
+      },
+      child: Scaffold(
+        floatingActionButton: selected != null
+            ? null
+            : FloatingActionButton.extended(
+                // Tabs stay alive side by side under the shell: each FAB needs its own hero tag.
+                heroTag: 'fab-campaigns',
+                onPressed: () => context.push('/campaigns/new'),
+                icon: const Icon(Icons.add),
+                label: const Text('New campaign'),
               ),
-            ]),
-          ),
-          data: (s) {
-            final hidden = ref.watch(pendingCampaignDeletesProvider);
-            final shown = s.recent.where((c) => !hidden.contains(c.id)).toList();
-            final drafts = shown.where((c) => c.status == CampaignStatus.draft).toList();
-            final sent = shown.where((c) => c.status != CampaignStatus.draft).toList();
-            final nothingYet = shown.isEmpty && schedules.isEmpty;
-            return ListView(padding: pagePadding(context, extra: fabClearance).copyWith(top: 0), children: [
-              const TabTitle('Campaigns'),
-              if (setup != null && !setup.complete) SetupBanner(missing: setup.missingRequired),
-              if (caps != null && !caps.canSendDirectly) _CapabilityNote(caps),
-              const _BirthdayCard(),
-              if (nothingYet)
-                _Welcome(contacts: s.contacts)
-              else ...[
-                _WeekCard(stats: s, dailyLimit: settings?.dailyLimit ?? 0),
-                if (schedules.isNotEmpty) ...[
-                  const SectionLabel('Scheduled'),
-                  for (final i in schedules) _ScheduleCard(i),
-                ],
-                if (drafts.isNotEmpty) ...[
-                  const SectionLabel('Drafts'),
-                  for (final c in drafts) _DraftCard(c),
-                ],
-                if (sent.isNotEmpty) ...[
-                  const SectionLabel('Recent'),
-                  for (final c in sent) _CampaignCard(c, s.progress[c.id] ?? const {}),
-                ],
-              ],
-            ]);
-          },
+        bottomNavigationBar: selected == null ? null : _selectionBar(selected),
+        body: SafeArea(
+          bottom: false,
+          // While picking, the count and ✕ stay in view above the list.
+          child: Column(children: [
+            if (selected != null)
+              TabTitle('${selected.length} selected',
+                  trailing: IconButton(
+                      tooltip: 'Done',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => _selected = null))),
+            Expanded(
+              child: stats.when(
+                // "Show more" and deletes re-read: keep the list on screen meanwhile.
+                skipLoadingOnReload: true,
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => Center(
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    const Text('Could not load your campaigns.'),
+                    const SizedBox(height: 12),
+                    FilledButton.tonalIcon(
+                      onPressed: () => ref.invalidate(dashboardStatsProvider),
+                      icon: const Icon(Icons.refresh),
+                      label: const Text('Try again'),
+                    ),
+                  ]),
+                ),
+                data: (s) {
+                  final hidden = ref.watch(pendingCampaignDeletesProvider);
+                  final shown = s.recent.where((c) => !hidden.contains(c.id)).toList();
+                  final drafts = shown.where((c) => c.status == CampaignStatus.draft).toList();
+                  final sent = shown.where((c) => c.status != CampaignStatus.draft).toList();
+                  final nothingYet = shown.isEmpty && schedules.isEmpty;
+                  final more = _more;
+                  Widget pick(Campaign c, Widget card) => _Selectable(
+                        selecting: selected != null,
+                        picked: selected?.contains(c.id) ?? false,
+                        enabled: _canDelete(c),
+                        onToggle: () => _toggle(c),
+                        child: card,
+                      );
+                  // A short list on a tall screen can't scroll: fill it first.
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) _maybeMore();
+                  });
+                  return ListView(
+                      controller: _scroll,
+                      padding: pagePadding(context, extra: fabClearance).copyWith(top: 0),
+                      children: [
+                        if (selected == null)
+                          TabTitle('Campaigns',
+                              trailing: shown.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: 'Select',
+                                      icon: const Icon(Icons.checklist),
+                                      onPressed: () => setState(() => _selected = {}))),
+                        if (selected == null) ...[
+                          if (setup != null && !setup.complete) SetupBanner(missing: setup.missingRequired),
+                          if (caps != null && !caps.canSendDirectly) _CapabilityNote(caps),
+                          const _BirthdayCard(),
+                        ],
+                        if (nothingYet)
+                          _Welcome(contacts: s.contacts)
+                        else ...[
+                          if (selected == null) ...[
+                            _WeekCard(stats: s, dailyLimit: settings?.dailyLimit ?? 0),
+                            if (schedules.isNotEmpty) ...[
+                              const SectionLabel('Scheduled'),
+                              for (final i in schedules) _ScheduleCard(i),
+                            ],
+                          ],
+                          if (drafts.isNotEmpty) ...[
+                            const SectionLabel('Drafts'),
+                            for (final c in drafts) pick(c, _DraftCard(c)),
+                          ],
+                          if (sent.isNotEmpty) ...[
+                            const SectionLabel('Recent'),
+                            for (final c in sent) pick(c, _CampaignCard(c, s.progress[c.id] ?? const {})),
+                          ],
+                          if (more) PagedListFooter(shown: s.recent.length, total: s.totalCampaigns),
+                        ],
+                      ]);
+                },
+              ),
+            ),
+          ]),
         ),
+      ),
+    );
+  }
+}
+
+/// A campaign card that can be picked: long-press starts picking; while
+/// picking, a tap toggles it and a tick box shows. Still-sending ones are
+/// greyed out with an empty, disabled box.
+class _Selectable extends StatelessWidget {
+  const _Selectable(
+      {required this.selecting,
+      required this.picked,
+      required this.enabled,
+      required this.onToggle,
+      required this.child});
+  final bool selecting, picked, enabled;
+  final VoidCallback onToggle;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!selecting) return GestureDetector(onLongPress: onToggle, child: child);
+    return Opacity(
+      opacity: enabled ? 1 : 0.5,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(20),
+        onTap: onToggle,
+        child: Row(children: [
+          SizedBox.square(
+            dimension: 48,
+            child: Checkbox(value: picked, onChanged: enabled ? (_) => onToggle() : null),
+          ),
+          // The card's own tap would open it: picking takes over.
+          Expanded(child: IgnorePointer(child: child)),
+        ]),
       ),
     );
   }
@@ -163,7 +386,8 @@ class _ScheduleCard extends StatelessWidget {
             Container(
               width: 56,
               height: 58,
-              decoration: BoxDecoration(color: s.enabled ? c.warnBg : c.neutralBg, borderRadius: BorderRadius.circular(14)),
+              decoration:
+                  BoxDecoration(color: s.enabled ? c.warnBg : c.neutralBg, borderRadius: BorderRadius.circular(14)),
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                 Text(next == null ? (s.enabled ? 'DONE' : 'PAUSED') : formatWhen(next).split(' ').first.toUpperCase(),
                     style: TextStyle(fontSize: 11, fontWeight: FontWeight.w800, color: c.warnFg)),
@@ -211,15 +435,14 @@ class _DraftCard extends StatelessWidget {
               ]),
               if (c.messageTemplate.trim().isNotEmpty) ...[
                 const SizedBox(height: 6),
-                Text(c.messageTemplate, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: AppColors.of(context).muted)),
+                Text(c.messageTemplate,
+                    maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: AppColors.of(context).muted)),
               ],
             ]),
           ),
         ),
       );
 }
-
 
 class _CampaignCard extends StatelessWidget {
   const _CampaignCard(this.c, this.counts);
@@ -253,7 +476,8 @@ class _CampaignCard extends StatelessWidget {
             ]),
             if (total > 0) ...[
               const SizedBox(height: 12),
-              ProgressLine(value: done / total, tone: campaignTone(c.status) == Tone.danger ? Tone.danger : Tone.success),
+              ProgressLine(
+                  value: done / total, tone: campaignTone(c.status) == Tone.danger ? Tone.danger : Tone.success),
             ],
             const SizedBox(height: 8),
             Text(detail, style: TextStyle(fontSize: 13, color: AppColors.of(context).muted)),
@@ -315,7 +539,9 @@ class _BirthdayCard extends ConsumerWidget {
             : 'An automatic message on each person\'s birthday'),
         trailing: on
             ? const StatusTag('On', tone: Tone.success)
-            : pro ? Icon(Icons.chevron_right, color: c.muted) : const StatusTag('Pro', tone: Tone.info),
+            : pro
+                ? Icon(Icons.chevron_right, color: c.muted)
+                : const StatusTag('Pro', tone: Tone.info),
         onTap: () => context.push('/birthdays'),
       ),
     );

@@ -46,8 +46,10 @@ final groupsProvider = FutureProvider<List<GroupSummary>>((ref) {
 class DashboardStats {
   const DashboardStats({
     required this.contacts, required this.groups, required this.drafts, required this.recent,
-    this.sentThisWeek = 0, this.deliveredThisWeek = 0, this.progress = const {},
+    this.sentThisWeek = 0, this.deliveredThisWeek = 0, this.progress = const {}, this.totalCampaigns = 0,
   });
+  /// All campaigns, drafts included: more than [recent] means "Show more".
+  final int totalCampaigns;
   final int contacts, groups, drafts;
   /// Newest first, drafts included.
   final List<Campaign> recent;
@@ -57,11 +59,15 @@ class DashboardStats {
   final Map<int, Map<RecipientStatus, int>> progress;
 }
 
+/// How many campaigns Home lists; "Show more" adds a page.
+const dashboardCampaignPage = 20;
+final dashboardCampaignLimitProvider = StateProvider<int>((ref) => dashboardCampaignPage);
+
 /// Every figure is derived from persisted data (FR-01).
 final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
   ref.watch(dataVersionProvider);
   final campaigns = ref.watch(campaignRepositoryProvider);
-  final recent = await campaigns.recent(limit: 20);
+  final recent = await campaigns.recent(limit: ref.watch(dashboardCampaignLimitProvider));
   final week = await AttemptRepository(ref.watch(databaseProvider))
       .statusCountsSince(DateTime.now().subtract(const Duration(days: 7)));
   return DashboardStats(
@@ -69,6 +75,7 @@ final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
     groups: await ref.watch(groupRepositoryProvider).count(),
     drafts: await campaigns.countByStatus(CampaignStatus.draft),
     recent: recent,
+    totalCampaigns: await campaigns.count(),
     sentThisWeek: (week[RecipientStatus.submitted] ?? 0) + (week[RecipientStatus.sent] ?? 0) +
         (week[RecipientStatus.delivered] ?? 0),
     deliveredThisWeek: week[RecipientStatus.delivered] ?? 0,

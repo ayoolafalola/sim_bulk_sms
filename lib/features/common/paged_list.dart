@@ -73,7 +73,7 @@ class _PagedListViewState extends State<PagedListView> {
       itemBuilder: (context, i) {
         if (head == 1 && i == 0) return widget.header!;
         final index = i - head;
-        if (index >= visible) return _Footer(shown: visible, total: widget.itemCount);
+        if (index >= visible) return PagedListFooter(shown: visible, total: widget.itemCount);
         final row = widget.itemBuilder(context, index);
         final sep = widget.separator;
         return sep == null || index == visible - 1 ? row : Column(mainAxisSize: MainAxisSize.min, children: [row, sep]);
@@ -82,8 +82,9 @@ class _PagedListViewState extends State<PagedListView> {
   }
 }
 
-class _Footer extends StatelessWidget {
-  const _Footer({required this.shown, required this.total});
+/// "Showing 50 of 1,240" with a small spinner, below a list still loading more.
+class PagedListFooter extends StatelessWidget {
+  const PagedListFooter({super.key, required this.shown, required this.total});
   final int shown, total;
 
   @override

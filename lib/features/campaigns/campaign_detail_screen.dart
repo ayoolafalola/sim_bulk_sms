@@ -594,6 +594,7 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
             if (c.scheduleId == null) _ScheduleSection(campaign: c),
             const SizedBox(height: 16),
             StatusCounts(list),
+            SimBreakdown(list),
             const SizedBox(height: 8),
             if (c.status == CampaignStatus.draft)
               const Text('This campaign has no recipients yet. Edit it to choose who receives it.'),
@@ -673,6 +674,45 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   }
 }
 
+/// Texts per SIM, to track how each SIM is sending: how many went from it,
+/// were delivered and failed. Shown once texts have gone from a known SIM.
+class SimBreakdown extends StatelessWidget {
+  const SimBreakdown(this.recipients, {super.key});
+  final List<CampaignRecipient> recipients;
+
+  @override
+  Widget build(BuildContext context) {
+    final bySim = <String, List<CampaignRecipient>>{};
+    for (final r in recipients) {
+      if (r.sim != null && !r.isEmail) (bySim[r.sim!] ??= []).add(r);
+    }
+    if (bySim.isEmpty) return const SizedBox.shrink();
+    int n(List<CampaignRecipient> rs, RecipientStatus s) => rs.where((r) => r.status == s).length;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Text('By SIM', style: TextStyle(fontWeight: FontWeight.w700)),
+        for (final e in bySim.entries)
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(children: [
+              const Icon(Icons.sim_card_outlined, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text([
+                  e.key,
+                  '${e.value.length} ${e.value.length == 1 ? 'text' : 'texts'}',
+                  if (n(e.value, RecipientStatus.delivered) > 0) '${n(e.value, RecipientStatus.delivered)} delivered',
+                  if (n(e.value, RecipientStatus.failed) > 0) '${n(e.value, RecipientStatus.failed)} failed',
+                ].join(' · ')),
+              ),
+            ]),
+          ),
+      ]),
+    );
+  }
+}
+
 class StatusCounts extends StatelessWidget {
   const StatusCounts(this.recipients, {super.key});
   final List<CampaignRecipient> recipients;
@@ -707,6 +747,10 @@ class _RecipientTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Why it failed, as the phone or carrier said (only on failed texts).
+    final why = r.status == RecipientStatus.failed && (r.errorMessage?.trim().isNotEmpty ?? false)
+        ? r.errorMessage!.trim()
+        : null;
     final items = <PopupMenuEntry<String>>[
       if (r.status == RecipientStatus.failed || r.status == RecipientStatus.cancelled)
         const PopupMenuItem(value: 'retry', child: Text('Send again')),
@@ -721,14 +765,22 @@ class _RecipientTile extends StatelessWidget {
       leading: Icon(r.isEmail ? Icons.email_outlined : Icons.sms_outlined, size: 20),
       minLeadingWidth: 20,
       title: Text(r.name),
-      subtitle: Text(r.address),
+      subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text([r.address, if (r.sim != null) 'from ${r.sim}'].join(' · ')),
+        if (why != null)
+          Text(why, maxLines: 2, overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ]),
+      isThreeLine: why != null,
       onTap: () => showDialog<void>(
         context: context,
         builder: (ctx) => AlertDialog(
           title: Text(r.name),
-          content: Text('${r.isEmail ? 'Subject: ${r.subject ?? ''}\n\n' : ''}${r.renderedMessage}'
+          content: SelectableText('${r.isEmail ? 'Subject: ${r.subject ?? ''}\n\n' : ''}${r.renderedMessage}'
               '\n\nStatus: ${recipientStatusLabel(r.status)}'
-              '${r.attemptCount > 0 ? ' · attempts: ${r.attemptCount}' : ''}'),
+              '${r.attemptCount > 0 ? ' · attempts: ${r.attemptCount}' : ''}'
+              '${r.sim != null ? '\nSent from: ${r.sim}' : ''}'
+              '${why != null ? '\nWhy: $why' : ''}'),
           actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close'))],
         ),
       ),
