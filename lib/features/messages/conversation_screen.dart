@@ -120,13 +120,22 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     ref.read(messagesVersionProvider.notifier).state++;
   }
 
-  /// The SIM for this conversation: the one you chose before, else the one they last texted you on.
+  /// The SIM for this conversation: the one you chose before, else the one
+  /// they last texted you on, else the one chosen in Send settings.
   Future<void> _loadSim(List<StoredMessage> msgs) async {
     _simLoaded = true;
     final id = _threadId;
-    final saved = id == null ? null : await ref.read(settingsRepositoryProvider).simForThread(id);
+    final settings = ref.read(settingsRepositoryProvider);
+    final saved = id == null ? null : await settings.simForThread(id);
     final lastIn = msgs.reversed.where((m) => m.incoming && (m.subId ?? -1) >= 0).firstOrNull;
-    if (mounted) setState(() => _subId = saved ?? lastIn?.subId);
+    var sub = saved ?? lastIn?.subId;
+    final slot = sub == null ? (await settings.load()).simSlot : null;
+    if (slot != null) {
+      try {
+        sub = simsFor('$slot', await ref.read(smsServiceProvider).getAvailableSubscriptions()).single;
+      } catch (_) {/* no SIM list: the phone's default */}
+    }
+    if (mounted) setState(() => _subId = sub);
   }
 
   Future<void> _chooseSim(List<SimSubscription> sims) async {

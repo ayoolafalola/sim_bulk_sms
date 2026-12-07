@@ -120,6 +120,7 @@ print(res.json()["data"]["messages"][0]["id"])</code></pre></div>
   <tr><td><code>messages</code></td><td>Instead of <code>to</code>/<code>body</code>: a list of up to 100 <code>{to, body, reference}</code>.</td></tr>
   <tr><td><code>country</code></td><td>Optional two-letter country for local numbers, e.g. <code>NG</code>.</td></tr>
   <tr><td><code>phone_id</code></td><td>Optional: which of your phones sends it (see <a href="#phones">Choosing a phone</a>).</td></tr>
+  <tr><td><code>sim</code></td><td>Optional: the SIM it goes from: <code>"1"</code>, <code>"2"</code> (the phone's SIM slot) or <code>"all"</code> (every SIM in turn). Without it, the phone's own Send settings decide.</td></tr>
   <tr><td><code>send_at</code></td><td>Optional ISO 8601 time within the next 7 days, to send later.</td></tr>
 </table>
 <h3>Answer</h3>
@@ -211,8 +212,9 @@ def messages_webhook():
 <h2 id="phones">Choosing a phone</h2>
 <p><code>GET /gateway/phones</code> lists your phones signed in to Messages++:</p>
 <pre><code>{ "data": { "phones": [ { "id": "4b0d…", "name": "Messages++ on Android", "platform": "android",
-  "sends_automatically": true, "last_seen_at": "2026-11-11T09:58:00+00:00" } ] } }</code></pre>
-<p>Without <code>phone_id</code> (on the request or the key), any of your phones may send it. Set one so texts always leave from the same number.</p>
+  "sends_automatically": true, "last_seen_at": "2026-11-11T09:58:00+00:00",
+  "sims": [ { "slot": 1, "label": "MTN NG" }, { "slot": 2, "label": "Airtel" } ] } ] } }</code></pre>
+<p>Without <code>phone_id</code> (on the request or the key), any of your phones may send it. Set one so texts always leave from the same number. <code>sims</code> lists the phone's SIMs once Messages++ has opened on it; pass a <code>slot</code> as <code>sim</code> to send from that SIM.</p>
 
 <h2 id="errors">Errors</h2>
 <p>Errors have <code>"success": false</code> and an <code>errors</code> list with a <code>code</code> and a readable <code>message</code>. Field problems come back as <code>422</code> with <code>errors.&lt;field&gt;</code>.</p>

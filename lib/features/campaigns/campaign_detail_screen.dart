@@ -183,24 +183,30 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       final est = estimateCampaign([for (final r in pending) withSignature(r.renderedMessage, signature)]);
       int? subscriptionId;
       var sims = 1;
+      String? simLabel;
       if (caps.canSelectSim) {
         final subs = await ref.read(smsServiceProvider).getAvailableSubscriptions();
-        final allSims = (await ref.read(settingsRepositoryProvider).load()).useAllSims;
+        // Chosen on the web, or in Send settings: one SIM, or every SIM in turn.
+        final choice = c.simChoice ?? (await ref.read(settingsRepositoryProvider).load()).simChoice;
+        final chosen = simsFor(choice, subs);
         if (!mounted) return;
-        if (subs.length > 1 && allSims) {
-          sims = subs.length; // Send settings › All SIMs: no choice to make
+        if (subs.length > 1 && chosen.length > 1) {
+          sims = chosen.length; // no choice to make
+        } else if (subs.length > 1 && chosen.single != null) {
+          subscriptionId = chosen.single;
         } else if (subs.length > 1) {
           subscriptionId = await _pickSim(subs);
           if (subscriptionId == null) return;
         } else if (subs.length == 1) {
           subscriptionId = subs.single.id;
         }
+        if (subs.length > 1) simLabel = subs.where((s) => s.id == subscriptionId).map(simName).firstOrNull;
       }
       final timing = await _timingText(pending.length, sims: sims);
       if (!mounted) return;
       if (!await _confirm(
           c.status == CampaignStatus.paused ? 'Resume sending?' : 'Send now?',
-          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through ${sims > 1 ? 'your $sims SIMs in turn' : 'your SIM'}'
+          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through ${sims > 1 ? 'your $sims SIMs in turn' : simLabel ?? 'your SIM'}'
               '${emails > 0 ? ' and $emails ${emails == 1 ? 'email' : 'emails'}' : ''}. '
               '$timing\n\nYour carrier charges apply. You can pause at any time.',
           'Send')) {
@@ -416,8 +422,7 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           for (final s in subs)
             SimpleDialogOption(
               onPressed: () => Navigator.pop(ctx, s.id),
-              child: Text('SIM ${s.slotIndex + 1}${s.label != null ? ' · ${s.label}' : ''}'
-                  '${s.carrier != null ? ' · ${s.carrier}' : ''}'),
+              child: Text(simName(s)),
             ),
         ]),
       );

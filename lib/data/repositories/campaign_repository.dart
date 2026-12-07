@@ -49,7 +49,8 @@ class CampaignRepository {
       sourceCampaignId: r['source_campaign_id'] as int?, scheduleId: r['schedule_id'] as int?,
       pausedReason: r['paused_reason'] as String?,
       resumeAt: r['resume_at'] == null ? null : DateTime.parse(r['resume_at'] as String).toLocal(),
-      channel: sendChannelFromDb(r['channel'] as String?), subject: r['subject'] as String?);
+      channel: sendChannelFromDb(r['channel'] as String?), subject: r['subject'] as String?,
+      simChoice: r['sim_choice'] as String?);
 
   Future<int> createDraft({
     required String name, required String template, required String platform,
@@ -181,6 +182,10 @@ class CampaignRepository {
   /// (set only for batches Contacts++ marks so).
   Future<void> setSignatureOff(int campaignId) =>
       _db.update('campaigns', {'signature_off': 1, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
+
+  /// The SIM its texts go from, chosen on the web: "all", a slot, or null.
+  Future<void> setSimChoice(int campaignId, String? choice) =>
+      _db.update('campaigns', {'sim_choice': choice, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
 
   Future<bool> signatureOff(int campaignId) async =>
       (Sqflite.firstIntValue(await _db.rawQuery('SELECT signature_off FROM campaigns WHERE id = ?', [campaignId])) ?? 0) == 1;

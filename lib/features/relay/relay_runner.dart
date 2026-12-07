@@ -4,12 +4,16 @@ import '../../data/repositories/campaign_repository.dart';
 import '../../domain/services/campaign_planner.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
+import '../../platform/sms/sms_capability_service.dart';
 
 /// Talks to Contacts++ for the phone relay. Abstract for tests.
 abstract interface class RelayTransport {
   /// Claims the texts waiting for this phone.
   Future<List<RelayBatch>> claim();
   Future<void> report(List<Map<String, dynamic>> results);
+  /// Tells Contacts++ which SIMs this phone has ([{slot: 1, label: "MTN NG"}]),
+  /// so the web can offer them. Never the SIM's number.
+  Future<void> reportSims(List<Map<String, Object?>> sims);
 }
 
 class RelayJob {
@@ -19,9 +23,11 @@ class RelayJob {
 }
 
 class RelayBatch {
-  const RelayBatch({required this.id, required this.jobs, this.name, this.source = 'web', this.signature = true});
+  const RelayBatch({required this.id, required this.jobs, this.name, this.source = 'web', this.signature = true, this.sim});
   final String id, source;
   final String? name;
+  /// The SIM chosen on the web: "all", a slot ("2"), or null for Send settings.
+  final String? sim;
   /// False only for Comeriver's own texts (receipts, invitations, codes from
   /// its business phone), which go without the free app's signature.
   final bool signature;
@@ -46,6 +52,7 @@ class ContactsRelayTransport implements RelayTransport {
           name: b['name'] as String?,
           source: '${b['source'] ?? 'web'}',
           signature: b['signature'] != false,
+          sim: switch (b['sim']) { final String s when s.isNotEmpty => s, _ => null },
           jobs: [
             for (final j in (b['jobs'] as List).cast<Map>())
               RelayJob(id: '${j['id']}', to: '${j['to']}', body: '${j['body']}', name: j['name'] as String?),
@@ -59,6 +66,13 @@ class ContactsRelayTransport implements RelayTransport {
     final token = await _auth.accessToken();
     if (token == null || results.isEmpty) return;
     await _auth.api.post('/messages-plus/relay/results', {'results': results}, token: token);
+  }
+
+  @override
+  Future<void> reportSims(List<Map<String, Object?>> sims) async {
+    final token = await _auth.accessToken();
+    if (token == null) return;
+    await _auth.api.put('/messages-plus/relay/sims', {'sims': sims}, token: token);
   }
 }
 
@@ -122,7 +136,7 @@ class RelayRunner {
       ];
       // Contacts++ queues its texts one at a time: the day's texts of one
       // kind go into one campaign instead of a campaign each.
-      final today = await _todays(name, signatureOff: !batch.signature);
+      final today = await _todays(name, signatureOff: !batch.signature, sim: batch.sim);
       final int id;
       final List<int> rowIds;
       if (today != null) {
@@ -131,6 +145,7 @@ class RelayRunner {
       } else {
         id = await campaigns.createDraft(name: name, template: keep.first.body, platform: _platform());
         if (!batch.signature) await campaigns.setSignatureOff(id);
+        if (batch.sim != null) await campaigns.setSimChoice(id, batch.sim);
         await campaigns.saveSnapshot(id, recipients);
         // saveSnapshot keeps the order.
         rowIds = [
@@ -160,18 +175,18 @@ class RelayRunner {
     return created;
   }
 
-  /// Today's campaign of relayed texts with this name, if it can still take
-  /// more: not cancelled, and not waiting for your taps.
-  Future<({int id, bool running})?> _todays(String name, {required bool signatureOff}) async {
+  /// Today's campaign of relayed texts with this name and SIM choice, if it
+  /// can still take more: not cancelled, and not waiting for your taps.
+  Future<({int id, bool running})?> _todays(String name, {required bool signatureOff, String? sim}) async {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
     final rows = await db.rawQuery('''
       SELECT c.id, c.status FROM campaigns c
-      WHERE c.name = ? AND c.signature_off = ? AND c.schedule_id IS NULL AND c.created_at >= ?
+      WHERE c.name = ? AND c.signature_off = ? AND c.sim_choice IS ? AND c.schedule_id IS NULL AND c.created_at >= ?
         AND c.status NOT IN ('draft', 'cancelled', 'awaiting_user_action')
         AND EXISTS (SELECT 1 FROM campaign_recipients r JOIN relay_links l ON l.campaign_recipient_id = r.id
           WHERE r.campaign_id = c.id)
-      ORDER BY c.id DESC LIMIT 1''', [name, signatureOff ? 1 : 0, startOfDay]);
+      ORDER BY c.id DESC LIMIT 1''', [name, signatureOff ? 1 : 0, sim, startOfDay]);
     if (rows.isEmpty) return null;
     return (id: rows.first['id'] as int, running: rows.first['status'] == 'running');
   }
@@ -229,6 +244,28 @@ class RelayRunner {
     }
     await b.commit(noResult: true);
     return results.length;
+  }
+
+  static String? _lastSims;
+
+  /// Tells Contacts++ which SIMs this phone has, when that changed since the
+  /// last time this app ran it (and once per run).
+  Future<void> reportSims(List<SimSubscription> subs) async {
+    final sims = <Map<String, Object?>>[
+      for (final s in [...subs]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex)))
+        if (s.slotIndex >= 0)
+          {'slot': s.slotIndex + 1, 'label': _label(s)},
+    ];
+    final key = '$sims';
+    if (key == _lastSims) return;
+    await transport.reportSims(sims);
+    _lastSims = key;
+  }
+
+  /// "MTN NG" for "SIM 1 · MTN NG": the slot goes separately.
+  static String? _label(SimSubscription s) {
+    final label = simName(s).replaceFirst(RegExp(r'^SIM \d+( · )?'), '');
+    return label.isEmpty ? null : _cut(label, 60);
   }
 
   static String _cut(String s, int max) => s.length <= max ? s : s.substring(0, max);

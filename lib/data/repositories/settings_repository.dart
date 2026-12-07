@@ -21,6 +21,7 @@ class SettingsRepository {
       dailyLimit: i('daily_limit', SendSettings.defaultDailyLimit).clamp(0, 100000),
       defaultRegion: m['default_region'] ?? SendSettings.defaultRegionCode,
       useAllSims: m['use_all_sims'] == '1',
+      simSlot: int.tryParse(m['sim_slot'] ?? ''),
     );
   }
 
@@ -32,6 +33,7 @@ class SettingsRepository {
           'daily_limit': '${s.dailyLimit}',
           'default_region': s.defaultRegion,
           'use_all_sims': s.useAllSims ? '1' : '0',
+          'sim_slot': '${s.simSlot ?? ''}',
         }.entries) {
           b.insert('app_settings', {'key': e.key, 'value': e.value}, conflictAlgorithm: ConflictAlgorithm.replace);
         }

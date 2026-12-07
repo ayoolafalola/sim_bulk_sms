@@ -151,6 +151,29 @@ void main() {
     expect(dual.simsUsed, [1, 1]);
   });
 
+  test('one SIM chosen in Send settings or on the web: every text goes from it', () async {
+    final dual = sms = FakeDualSim();
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(slot: 2));
+    expect((await settings.load()).simSlot, 2);
+    await orchestrator().runAndroid(await campaign(3));
+    expect(dual.simsUsed, [2, 2, 2]);
+
+    // The web's choice wins over Send settings: here, every SIM in turn.
+    dual.simsUsed.clear();
+    final fromWeb = await campaign(2);
+    await campaigns.setSimChoice(fromWeb, 'all');
+    await orchestrator().runAndroid(fromWeb);
+    expect(dual.simsUsed, [1, 2]);
+
+    // A SIM that isn't in the phone: the phone's default, so the texts still go.
+    dual.simsUsed.clear();
+    final gone = await campaign(1);
+    await campaigns.setSimChoice(gone, '3');
+    await orchestrator().runAndroid(gone);
+    expect(dual.simsUsed, [null]);
+    expect(dual.sentTo, hasLength(6));
+  });
+
   test('hourly limit: sends up to the limit, then pauses with a resume time', () async {
     await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 2, dailyLimit: 0));
     final id = await campaign(5);

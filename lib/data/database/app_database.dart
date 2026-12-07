@@ -10,8 +10,9 @@ import 'schema_v9.dart';
 import 'schema_v10.dart';
 import 'schema_v11.dart';
 import 'schema_v12.dart';
+import 'schema_v13.dart';
 
-const currentSchemaVersion = 12; // v4 was never used
+const currentSchemaVersion = 13; // v4 was never used
 
 /// Opens the app database with foreign keys enforced. Pass a [DatabaseFactory]
 /// so tests can use an in-memory sqflite_common_ffi database.
@@ -35,7 +36,7 @@ Future<Database> openAppDatabase(DatabaseFactory factory, String path, {bool sin
       },
       onCreate: (db, v) async {
         final batch = db.batch();
-        for (final s in [...schemaV1, ...schemaV2, ...schemaV3, ...schemaV5, ...schemaV6, ...schemaV7, ...schemaV8, ...schemaV9, ...schemaV10, ...schemaV11, ...schemaV12]) { batch.execute(s); }
+        for (final s in [...schemaV1, ...schemaV2, ...schemaV3, ...schemaV5, ...schemaV6, ...schemaV7, ...schemaV8, ...schemaV9, ...schemaV10, ...schemaV11, ...schemaV12, ...schemaV13]) { batch.execute(s); }
         await batch.commit(noResult: true);
       },
       // Each step runs in sqflite's upgrade transaction: all or nothing.
@@ -69,6 +70,9 @@ Future<Database> openAppDatabase(DatabaseFactory factory, String path, {bool sin
         }
         if (from < 12) {
           for (final s in schemaV12) { await db.execute(s); }
+        }
+        if (from < 13) {
+          for (final s in schemaV13) { await db.execute(s); }
         }
       },
     ),

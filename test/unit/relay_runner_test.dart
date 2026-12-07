@@ -3,6 +3,7 @@ import 'package:sim_bulk_sms/data/database/app_database.dart';
 import 'package:sim_bulk_sms/data/repositories/campaign_repository.dart';
 import 'package:sim_bulk_sms/domain/models/statuses.dart';
 import 'package:sim_bulk_sms/features/relay/relay_runner.dart';
+import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Transport implements RelayTransport {
@@ -17,6 +18,10 @@ class _Transport implements RelayTransport {
 
   @override
   Future<void> report(List<Map<String, dynamic>> results) async => reports.addAll(results);
+
+  final simReports = <List<Map<String, Object?>>>[];
+  @override
+  Future<void> reportSims(List<Map<String, Object?>> sims) async => simReports.add(sims);
 }
 
 void main() {
@@ -116,6 +121,33 @@ void main() {
 
     await db.update('campaigns', {'status': 'running'}, where: 'id = ?', whereArgs: [ids.last]);
     expect(await runner.unstarted(), isEmpty);
+  });
+
+  test('the SIM chosen on the web goes with its texts; different choices stay apart', () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', name: 'Choir', sim: '2', jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
+      const RelayBatch(id: 'b2', name: 'Choir', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Hi')]),
+      const RelayBatch(id: 'b3', name: 'Choir', sim: '2', jobs: [RelayJob(id: 'j3', to: '+2348033333333', body: 'Hi')]),
+    ];
+    final ids = await runner.claim();
+    expect(ids, hasLength(2));
+    expect((await campaigns.get(ids.first))!.simChoice, '2');
+    expect((await campaigns.recipients(ids.first)).map((r) => r.phone), ['+2348031111111', '+2348033333333']);
+    expect((await campaigns.get(ids.last))!.simChoice, isNull);
+  });
+
+  test("the phone's SIMs go to the server by slot and carrier, again only when they change", () async {
+    const subs = [
+      SimSubscription(id: 7, slotIndex: 1, label: 'SIM 2', carrier: 'Airtel'),
+      SimSubscription(id: 3, slotIndex: 0, label: 'Work', carrier: 'MTN NG'),
+    ];
+    await runner.reportSims(subs);
+    await runner.reportSims(subs);
+    expect(transport.simReports, [
+      [{'slot': 1, 'label': 'MTN NG · Work'}, {'slot': 2, 'label': 'Airtel'}],
+    ]);
+    await runner.reportSims(const [SimSubscription(id: 3, slotIndex: 0, carrier: 'MTN NG')]);
+    expect(transport.simReports.last, [{'slot': 1, 'label': 'MTN NG'}]);
   });
 
   test("the day's texts of one kind share a campaign, even after it finished", () async {

@@ -226,6 +226,7 @@ async function viewSend(query) {
       <input id="name" maxlength="120" placeholder="Choir reminder">
       <div class="row">
         <div class="grow"><label for="phone">Send from</label><select id="phone"><option value="">Any of my phones</option></select></div>
+        <div class="grow" data-sim-field hidden><label for="sim">SIM</label><select id="sim"></select></div>
         <div class="grow"><label for="when">When</label><input id="when" type="datetime-local"></div>
       </div>
     </div>
@@ -264,6 +265,24 @@ async function viewSend(query) {
     const list = await phones();
     const select = $('#phone');
     list.forEach(p => select.append(new Option(`${p.name}${p.sends_automatically ? '' : ' (you tap Send on it)'}`, p.id)));
+    // The SIMs of the chosen phone (or, for any phone, the slots they share).
+    const sims = () => {
+      const chosen = list.filter(p => !select.value || p.id === select.value).filter(p => p.sends_automatically);
+      if (chosen.length === 1) return chosen[0].sims || [];
+      const slots = [...new Set(chosen.flatMap(p => (p.sims || []).map(s => s.slot)))].sort();
+      return slots.map(slot => ({ slot, label: null }));
+    };
+    const showSims = () => {
+      const field = $('[data-sim-field]'), sim = $('#sim'), was = sim.value, options = sims();
+      field.hidden = options.length < 2;
+      sim.innerHTML = '';
+      sim.append(new Option('As set on the phone', ''));
+      options.forEach(s => sim.append(new Option(`SIM ${s.slot}${s.label ? ` · ${s.label}` : ''}`, String(s.slot))));
+      sim.append(new Option('All SIMs in turn', 'all'));
+      sim.value = [...sim.options].some(o => o.value === was) ? was : '';
+    };
+    select.addEventListener('change', showSims);
+    showSims();
     const b = $('[data-phones]');
     if (!list.length) { b.hidden = false; b.textContent = 'Sign in to Messages++ on your phone with this Contacts++ account first: it sends the texts.'; }
     else if (list.every(p => !p.sends_automatically)) { b.hidden = false; b.textContent = 'Your iPhone asks you to tap Send for each text (chats to Contacts++ members go by themselves).'; }
@@ -288,6 +307,7 @@ async function viewSend(query) {
         show(i, i);
         const res = await api('/messages-plus/relay/batches', { method: 'POST', body: {
           name: $('#name').value || undefined, phone_id: $('#phone').value || undefined, send_at: sendAt, messages: chunks[i],
+          sim: $('[data-sim-field]').hidden ? undefined : $('#sim').value || undefined,
         } });
         rejected += res.rejected.length; last = res.batch;
       }
@@ -335,7 +355,7 @@ async function viewSend1(id) {
     const b = data.batch, open = (b.counts.queued || 0) > 0;
     $('[data-head]').className = '';
     $('[data-head]').innerHTML = html`<h1>${b.name || 'Web send'}</h1>
-      <p class="muted">${when(b.created_at)}${b.send_at ? ` · scheduled for ${when(b.send_at)}` : ''}</p>
+      <p class="muted">${when(b.created_at)}${b.send_at ? ` · scheduled for ${when(b.send_at)}` : ''}${b.sim ? ` · ${b.sim === 'all' ? 'all SIMs in turn' : `SIM ${b.sim}`}` : ''}</p>
       <div class="card"><strong>${summary(b.counts) || 'Waiting'}</strong>
       <div class="bar" style="margin-top:8px"><span style="width:${Math.round((((b.counts.sent || 0) + (b.counts.delivered || 0) + (b.counts.failed || 0) + (b.counts.opted_out || 0)) / Math.max(1, b.total)) * 100)}%"></span></div>
       ${open ? html`<p class="small muted">Waiting texts expire ${when(b.expires_at)} if no phone picks them up.</p><button class="btn danger" data-cancel>✕ Cancel waiting texts</button>` : ''}</div>`.s;

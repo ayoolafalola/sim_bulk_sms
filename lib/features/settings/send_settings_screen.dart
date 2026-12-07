@@ -8,6 +8,7 @@ import '../../app/sending_providers.dart';
 import '../../app/settings_providers.dart';
 import '../../data/repositories/settings_repository.dart';
 import '../../domain/models/send_settings.dart';
+import '../../platform/sms/sms_capability_service.dart';
 import '../common/page_layout.dart';
 
 /// "NG (+234)" for every country the phone-number library knows, sorted by code.
@@ -32,7 +33,8 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   Timer? _saveDebounce;
   ({int hour, int day})? _usage;
   /// SIMs in this phone; null until known (or where SIMs can't be listed).
-  int? _simCount;
+  List<SimSubscription>? _subs;
+  int? get _simCount => _subs?.length;
 
   late final SettingsRepository _repo;
   bool _unsaved = false;
@@ -57,15 +59,17 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
     final s = await _repo.load();
     final now = DateTime.now();
     final sent = await ref.read(attemptRepositoryProvider).sendTimesSince(now.subtract(const Duration(hours: 24)));
-    int? sims;
+    List<SimSubscription>? sims;
     try {
       final sms = ref.read(smsServiceProvider);
-      if ((await sms.getCapabilities()).canSelectSim) sims = (await sms.getAvailableSubscriptions()).length;
+      if ((await sms.getCapabilities()).canSelectSim) {
+        sims = [...await sms.getAvailableSubscriptions()]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
+      }
     } catch (_) {/* no SIM list on this phone: the switch explains */}
     if (!mounted) return;
     setState(() {
       _s = s;
-      _simCount = sims;
+      _subs = sims;
       _hourly.text = '${s.hourlyLimit > 0 ? s.hourlyLimit : SendSettings.defaultHourlyLimit}';
       _daily.text = '${s.dailyLimit > 0 ? s.dailyLimit : SendSettings.defaultDailyLimit}';
       _usage = (hour: sent.where((t) => now.difference(t) < const Duration(hours: 1)).length, day: sent.length);
@@ -82,6 +86,80 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
       await _repo.save(s);
       if (mounted) ref.read(dataVersionProvider.notifier).state++;
     });
+  }
+
+  /// Which SIM texts go from: ask each time, one SIM, or every SIM in turn.
+  /// Where the phone can't list its SIMs, only the all-SIMs switch (explained).
+  Widget _simCard(SendSettings s, TextStyle? small) {
+    final subs = _subs;
+    if (subs == null || subs.isEmpty) {
+      return Card(
+        child: SwitchListTile(
+          title: const Text('Send from all SIMs'),
+          subtitle: Text(
+              'Texts take turns across every SIM in the phone, so more go out each minute. '
+              'This phone can\'t choose a SIM, so texts go from its default SIM.',
+              style: small),
+          value: s.useAllSims,
+          onChanged: (on) => _update(s.copyWith(useAllSims: on)),
+        ),
+      );
+    }
+    final n = subs.length;
+    final missing = s.simSlot != null && !s.useAllSims && subs.every((x) => x.slotIndex != s.simSlot! - 1);
+    // 'ask', 'all' or the slot ("2").
+    final value = s.useAllSims ? 'all' : s.simSlot?.toString() ?? 'ask';
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.only(top: 12, bottom: 4),
+        child: RadioGroup<String>(
+          groupValue: value,
+          onChanged: (v) => _update(switch (v) {
+            'all' => s.withSims(all: true),
+            'ask' || null => s.withSims(),
+            final slot => s.withSims(slot: int.parse(slot)),
+          }),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text('Send texts from', style: Theme.of(context).textTheme.titleSmall),
+            ),
+            RadioListTile<String>(
+              value: 'ask',
+              title: Text(n > 1 ? 'Ask each time' : 'This phone\'s SIM'),
+              subtitle: Text(
+                  n > 1
+                      ? 'You choose when you send a campaign. Texts from the web and the API go from the '
+                          'phone\'s default SIM, unless a SIM is chosen there.'
+                      : 'Texts go from the SIM in the phone.',
+                  style: small),
+            ),
+            for (final sub in subs)
+              RadioListTile<String>(
+                value: '${sub.slotIndex + 1}',
+                title: Text(simName(sub)),
+                subtitle: Text('Every text goes from this SIM, without asking.', style: small),
+              ),
+            if (missing)
+              RadioListTile<String>(
+                value: '${s.simSlot}',
+                title: Text('SIM ${s.simSlot}'),
+                subtitle: Text('Not in the phone now: texts go from the default SIM until it is back.', style: small),
+              ),
+            RadioListTile<String>(
+              value: 'all',
+              title: const Text('All SIMs in turn'),
+              subtitle: Text(
+                  n > 1
+                      ? 'Texts take turns across all $n SIMs, so about $n times as many go out each minute.'
+                      : 'Texts take turns across every SIM, so more go out each minute. '
+                          'This phone has one SIM now; it starts when you add another.',
+                  style: small),
+            ),
+          ]),
+        ),
+      ),
+    );
   }
 
   int _parse(TextEditingController c, int fallback) {
@@ -146,21 +224,7 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
             ]),
           ),
         ),
-        Card(
-          child: SwitchListTile(
-            title: const Text('Send from all SIMs'),
-            subtitle: Text(switch (_simCount) {
-              null => 'Texts take turns across every SIM in the phone, so more go out each minute. '
-                  'This phone can\'t choose a SIM, so texts go from its default SIM.',
-              1 => 'Texts take turns across every SIM in the phone, so more go out each minute. '
-                  'This phone has one SIM now; it starts when you add another.',
-              final n => 'Texts take turns across all $n SIMs, so about $n times as many go out each minute. '
-                  'Off: they go from one SIM (you choose it when you send).',
-            }, style: small),
-            value: s.useAllSims,
-            onChanged: (on) => _update(s.copyWith(useAllSims: on)),
-          ),
-        ),
+        _simCard(s, small),
         const SizedBox(height: 8),
         limit(title: 'Hourly limit', value: s.hourlyLimit, ctrl: _hourly, fallback: SendSettings.defaultHourlyLimit,
             set: (v) => s.copyWith(hourlyLimit: v)),

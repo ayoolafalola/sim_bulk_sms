@@ -6,7 +6,7 @@ class Campaign {
     required this.id, required this.name, required this.messageTemplate, required this.status,
     required this.platform, this.subscriptionId, required this.recipientCount, required this.createdAt,
     this.sourceCampaignId, this.scheduleId, this.pausedReason, this.resumeAt,
-    this.channel = SendChannel.sms, this.subject,
+    this.channel = SendChannel.sms, this.subject, this.simChoice,
   });
   final int id;
   final String name, messageTemplate, platform;
@@ -26,6 +26,8 @@ class Campaign {
   final SendChannel channel;
   /// Email subject template (email channels only).
   final String? subject;
+  /// The SIM chosen on the web: "all", a slot ("2"), or null for Send settings.
+  final String? simChoice;
 }
 
 /// Who a campaign targets: whole groups and/or individual contacts.

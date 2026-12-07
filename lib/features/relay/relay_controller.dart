@@ -31,6 +31,7 @@ class RelayController {
     _busy = true;
     try {
       final runner = _ref.read(relayRunnerProvider);
+      await _reportSims(runner);
       final fresh = await runner.claim();
       if (fresh.isNotEmpty) _ref.read(dataVersionProvider.notifier).state++;
       // Also texts claimed earlier that never started (e.g. the app stopped).
@@ -51,7 +52,16 @@ class RelayController {
     }
   }
 
-  /// Android with direct sending: the background service sends it (chats
+  /// So the web can offer this phone's SIMs (only where the app can choose one).
+  Future<void> _reportSims(RelayRunner runner) async {
+    try {
+      final sms = _ref.read(smsServiceProvider);
+      if (!(await sms.getCapabilities()).canSelectSim) return;
+      await runner.reportSims(await sms.getAvailableSubscriptions());
+    } catch (_) {/* tried again on the next run */}
+  }
+
+    /// Android with direct sending: the background service sends it (chats
   /// first, then the SIM). Elsewhere: chats and emails go now; texts wait.
   Future<bool> _sendAutomatically(int campaignId) async {
     final bg = _ref.read(backgroundSendServiceProvider);

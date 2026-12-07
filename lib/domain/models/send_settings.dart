@@ -6,6 +6,7 @@ class SendSettings {
     this.dailyLimit = defaultDailyLimit,
     this.defaultRegion = defaultRegionCode,
     this.useAllSims = false,
+    this.simSlot,
     this.sims = 1,
   });
   static const defaultDelaySeconds = 3;
@@ -23,6 +24,19 @@ class SendSettings {
   /// Send from every SIM in the phone in turn (more texts a minute), instead
   /// of one. Ignored when a campaign was given a SIM, or there's one SIM.
   final bool useAllSims;
+  /// The SIM texts go from without asking (1 = the first slot), or null to
+  /// ask when you send (texts from the web then go from the phone's default
+  /// SIM). Not used while [useAllSims] is on.
+  final int? simSlot;
+
+  /// The choice as campaigns and the web give it: "all", a slot ("2"), or null.
+  String? get simChoice => useAllSims ? 'all' : simSlot?.toString();
+
+  /// Ask each time ([slot] and [all] unset), one SIM, or every SIM in turn.
+  SendSettings withSims({int? slot, bool all = false}) => SendSettings(
+        delaySeconds: delaySeconds, hourlyLimit: hourlyLimit, dailyLimit: dailyLimit,
+        defaultRegion: defaultRegion, useAllSims: all, simSlot: all ? null : slot, sims: sims,
+      );
   /// How many SIMs share the sending (not saved; see [forSims]).
   final int sims;
 
@@ -40,6 +54,7 @@ class SendSettings {
           dailyLimit: dailyLimit * count,
           defaultRegion: defaultRegion,
           useAllSims: useAllSims,
+          simSlot: simSlot,
           sims: count,
         );
 
@@ -50,6 +65,7 @@ class SendSettings {
         dailyLimit: dailyLimit ?? this.dailyLimit,
         defaultRegion: defaultRegion ?? this.defaultRegion,
         useAllSims: useAllSims ?? this.useAllSims,
+        simSlot: simSlot,
         sims: sims,
       );
 }

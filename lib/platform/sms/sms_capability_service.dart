@@ -32,6 +32,30 @@ class SimSubscription {
   final String? carrier; // no phone number is inferred
 }
 
+/// "SIM 2 · Airtel": how a SIM is named in the app and on the web.
+String simName(SimSubscription s) {
+  final carrier = (s.carrier ?? '').trim();
+  final label = (s.label ?? '').trim();
+  return [
+    'SIM ${s.slotIndex + 1}',
+    if (carrier.isNotEmpty) carrier,
+    // The name given in the phone's settings, when it says more.
+    if (label.isNotEmpty && label.toLowerCase() != carrier.toLowerCase() &&
+        !RegExp(r'^sim ?\d*$', caseSensitive: false).hasMatch(label)) label,
+  ].join(' · ');
+}
+
+/// The SIMs texts go from, in turn, for a SIM choice: "all" (every SIM, when
+/// there are two or more), a slot ("2", counted from 1), or null. `[null]`
+/// means the phone's default SIM: also used when the chosen SIM isn't in the
+/// phone now, so the texts still go.
+List<int?> simsFor(String? choice, List<SimSubscription> subs) {
+  if (choice == 'all') return subs.length > 1 ? [for (final s in subs) s.id] : [null];
+  final slot = int.tryParse(choice ?? '');
+  final sub = slot == null ? null : subs.where((s) => s.slotIndex == slot - 1).firstOrNull;
+  return [sub?.id];
+}
+
 class SmsSendRequest {
   const SmsSendRequest({
     required this.campaignRecipientId, required this.attemptId,

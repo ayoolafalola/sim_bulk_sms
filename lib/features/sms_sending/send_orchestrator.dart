@@ -172,16 +172,17 @@ class SendOrchestrator {
     final pending = await campaigns.pendingByChannel(campaignId);
     final doSms = !emailsOnly && pending.sms > 0;
     var cfg = await settings?.load();
-    // The SIMs texts go from, in turn: the one asked for (or the phone's
-    // default), or every SIM when Send settings say so.
+    // The SIMs texts go from, in turn: the one asked for; else the one chosen
+    // on the web or in Send settings (one SIM, or every SIM); else the
+    // phone's default.
     var sims = <int?>[subscriptionId ?? campaign.subscriptionId];
     if (doSms) {
       final caps = await sms.getCapabilities();
       if (caps.platform != SmsPlatform.android) throw StateError('Texts can\'t be sent automatically on this phone.');
       if (!caps.canSendDirectly) throw SendBlockedException(caps.blocker, caps.messageForUser);
-      if (sims.single == null && (cfg?.useAllSims ?? false) && caps.canSelectSim) {
-        final subs = await sms.getAvailableSubscriptions();
-        if (subs.length > 1) sims = [for (final sub in subs) sub.id];
+      final choice = campaign.simChoice ?? cfg?.simChoice;
+      if (sims.single == null && choice != null && caps.canSelectSim) {
+        sims = simsFor(choice, await sms.getAvailableSubscriptions());
       }
     }
     EmailSender? mailer;
