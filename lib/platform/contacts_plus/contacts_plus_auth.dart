@@ -46,6 +46,8 @@ class ContactsPlusAuth {
   static const _accountKey = 'cpp_account';
   static const _pendingStateKey = 'cpp_pending_state';
   static const _pendingVerifierKey = 'cpp_pending_verifier';
+  static const _scopesKey = 'cpp_scopes';
+  static const _pendingNumberTextsKey = 'cpp_pending_number_texts';
 
   final FlutterSecureStorage _storage;
   final ContactsPlusApi api;
@@ -76,13 +78,41 @@ class ContactsPlusAuth {
     }
   }
 
+  /// The permissions this session has; null for sessions from before
+  /// Messages++ kept them (the server says when one is missing).
+  Future<Set<String>?> grantedScopes() async {
+    final raw = await _read(_scopesKey);
+    if (raw == null) return null;
+    try {
+      return {for (final s in jsonDecode(raw) as List) '$s'};
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether this session may text from the member's Contacts++ number;
+  /// null when it isn't known (older sessions).
+  Future<bool?> canTextFromNumber() async {
+    final scopes = await grantedScopes();
+    return scopes == null ? null : ContactsPlusConfig.numberTextScopes.every(scopes.contains);
+  }
+
+  /// Whether the last sign-in added texting from the Contacts++ number.
+  bool lastSignInAddedNumberTexts = false;
+
   /// The Contacts++ address to open. With Contacts++ installed the phone opens
   /// the app's approval screen; otherwise the website signs the person in.
-  Future<Uri> beginSignIn() async {
+  /// [numberTexts] also asks to text from their Contacts++ number.
+  Future<Uri> beginSignIn({bool numberTexts = false}) async {
     final state = randomToken(32);
     final verifier = randomToken(64);
     await _storage.write(key: _pendingStateKey, value: state);
     await _storage.write(key: _pendingVerifierKey, value: verifier);
+    if (numberTexts) {
+      await _storage.write(key: _pendingNumberTextsKey, value: '1');
+    } else {
+      await _storage.delete(key: _pendingNumberTextsKey);
+    }
     return Uri.parse(ContactsPlusConfig.contactsWeb).replace(
       path: '/app-authorize',
       queryParameters: {
@@ -90,7 +120,7 @@ class ContactsPlusAuth {
         'redirect_uri': ContactsPlusConfig.redirectUri,
         'code_challenge': pkceChallenge(verifier),
         'state': state,
-        'scopes': ContactsPlusConfig.scopes.join(' '),
+        'scopes': [...ContactsPlusConfig.scopes, if (numberTexts) ...ContactsPlusConfig.numberTextScopes].join(' '),
       },
     );
   }
@@ -111,7 +141,11 @@ class ContactsPlusAuth {
     final state = callback.queryParameters['state'];
     final expectedState = await _storage.read(key: _pendingStateKey);
     final verifier = await _storage.read(key: _pendingVerifierKey);
-    if (code == null || state == null || expectedState == null || verifier == null || !constantTimeEquals(state, expectedState)) {
+    if (code == null ||
+        state == null ||
+        expectedState == null ||
+        verifier == null ||
+        !constantTimeEquals(state, expectedState)) {
       throw const ContactsPlusException('This sign-in request is invalid or has expired. Try again.');
     }
     final response = await api.post('/auth/connected-app/token', {
@@ -124,10 +158,21 @@ class ContactsPlusAuth {
       'platform': platform,
     });
     final data = response['data'] as Map;
+    final previous = await accessToken();
     await _storeTokens(data['tokens'] as Map);
+    final scopes = data['scopes'];
+    if (scopes is List) {
+      await _storage.write(key: _scopesKey, value: jsonEncode(scopes));
+    } else {
+      await _storage.delete(key: _scopesKey);
+    }
     final account = ContactsPlusAccount.fromJson(data['user'] as Map);
     await _storage.write(key: _accountKey, value: jsonEncode(account.toJson()));
+    lastSignInAddedNumberTexts = await _read(_pendingNumberTextsKey) == '1' && await canTextFromNumber() == true;
     await _clearPending();
+    // Asking again (to text from the number) replaces the session: the old
+    // one ends, so the web doesn't list this phone twice.
+    if (previous != null) unawaited(_endSession(previous));
     _changes.add(account);
     return account;
   }
@@ -174,9 +219,18 @@ class ContactsPlusAuth {
     await clearSession();
   }
 
+  Future<void> _endSession(String token) async {
+    try {
+      await api.post('/auth/logout', const {}, token: token);
+    } catch (_) {
+      // It expires by itself.
+    }
+  }
+
   Future<void> clearSession() async {
     await _storage.delete(key: _accessKey);
     await _storage.delete(key: _refreshKey);
+    await _storage.delete(key: _scopesKey);
     await _storage.delete(key: _accountKey);
     _changes.add(null);
   }
@@ -189,6 +243,7 @@ class ContactsPlusAuth {
   Future<void> _clearPending() async {
     await _storage.delete(key: _pendingStateKey);
     await _storage.delete(key: _pendingVerifierKey);
+    await _storage.delete(key: _pendingNumberTextsKey);
   }
 
   @visibleForTesting
@@ -198,7 +253,8 @@ class ContactsPlusAuth {
   }
 
   @visibleForTesting
-  static String pkceChallenge(String verifier) => base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
+  static String pkceChallenge(String verifier) =>
+      base64Url.encode(sha256.convert(utf8.encode(verifier)).bytes).replaceAll('=', '');
 
   @visibleForTesting
   static bool constantTimeEquals(String left, String right) {
@@ -219,6 +275,8 @@ Future<Map<String, String>> contactsPlusSharedValues(ContactsPlusAuth auth) asyn
   if (account == null) return const {};
   final username = account.username;
   return {
-    'invite_link': username == null || username.isEmpty ? ContactsPlusConfig.contactsWeb : '${ContactsPlusConfig.contactsWeb}/@$username',
+    'invite_link': username == null || username.isEmpty
+        ? ContactsPlusConfig.contactsWeb
+        : '${ContactsPlusConfig.contactsWeb}/@$username',
   };
 }

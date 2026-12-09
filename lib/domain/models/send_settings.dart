@@ -7,6 +7,7 @@ class SendSettings {
     this.defaultRegion = defaultRegionCode,
     this.useAllSims = false,
     this.simSlot,
+    this.numberId,
     this.sims = 1,
   });
   static const defaultDelaySeconds = 3;
@@ -17,26 +18,47 @@ class SendSettings {
 
   /// Pause between two messages from one SIM (Android direct sending).
   final int delaySeconds;
+
   /// Messages sent from one SIM in any rolling 60 minutes / 24 hours.
   final int hourlyLimit, dailyLimit;
+
   /// ISO country used for numbers typed without +country code.
   final String defaultRegion;
+
   /// Send from every SIM in the phone in turn (more texts a minute), instead
   /// of one. Ignored when a campaign was given a SIM, or there's one SIM.
   final bool useAllSims;
+
   /// The SIM texts go from without asking (1 = the first slot), or null to
   /// ask when you send (texts from the web then go from the phone's default
   /// SIM). Not used while [useAllSims] is on.
   final int? simSlot;
 
-  /// The choice as campaigns and the web give it: "all", a slot ("2"), or null.
-  String? get simChoice => useAllSims ? 'all' : simSlot?.toString();
+  /// The member's Contacts++ number texts go from instead of a SIM (paid
+  /// from call credit), or null for the SIMs. Wins over the SIM choices.
+  final String? numberId;
 
-  /// Ask each time ([slot] and [all] unset), one SIM, or every SIM in turn.
-  SendSettings withSims({int? slot, bool all = false}) => SendSettings(
-        delaySeconds: delaySeconds, hourlyLimit: hourlyLimit, dailyLimit: dailyLimit,
-        defaultRegion: defaultRegion, useAllSims: all, simSlot: all ? null : slot, sims: sims,
+  /// The choice as campaigns and the web give it: "number:<id>", "all", a
+  /// slot ("2"), or null.
+  String? get simChoice => numberId != null
+      ? 'number:$numberId'
+      : useAllSims
+          ? 'all'
+          : simSlot?.toString();
+
+  /// Ask each time ([slot] and [all] unset), one SIM, every SIM in turn, or
+  /// the Contacts++ number [number].
+  SendSettings withSims({int? slot, bool all = false, String? number}) => SendSettings(
+        delaySeconds: delaySeconds,
+        hourlyLimit: hourlyLimit,
+        dailyLimit: dailyLimit,
+        defaultRegion: defaultRegion,
+        useAllSims: number == null && all,
+        simSlot: number != null || all ? null : slot,
+        numberId: number,
+        sims: sims,
       );
+
   /// How many SIMs share the sending (not saved; see [forSims]).
   final int sims;
 
@@ -55,10 +77,12 @@ class SendSettings {
           defaultRegion: defaultRegion,
           useAllSims: useAllSims,
           simSlot: simSlot,
+          numberId: numberId,
           sims: count,
         );
 
-  SendSettings copyWith({int? delaySeconds, int? hourlyLimit, int? dailyLimit, String? defaultRegion, bool? useAllSims}) =>
+  SendSettings copyWith(
+          {int? delaySeconds, int? hourlyLimit, int? dailyLimit, String? defaultRegion, bool? useAllSims}) =>
       SendSettings(
         delaySeconds: delaySeconds ?? this.delaySeconds,
         hourlyLimit: hourlyLimit ?? this.hourlyLimit,
@@ -66,6 +90,7 @@ class SendSettings {
         defaultRegion: defaultRegion ?? this.defaultRegion,
         useAllSims: useAllSims ?? this.useAllSims,
         simSlot: simSlot,
+        numberId: numberId,
         sims: sims,
       );
 }

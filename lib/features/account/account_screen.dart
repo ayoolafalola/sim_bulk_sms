@@ -64,8 +64,7 @@ class _SignedOutState extends ConsumerState<_SignedOut> {
         ),
       ),
       const SizedBox(height: 16),
-      Text('Sign in with Contacts++',
-          textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge),
+      Text('Sign in with Contacts++', textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge),
       const SizedBox(height: 8),
       Text('Optional. Everything you do now keeps working without an account.',
           textAlign: TextAlign.center, style: TextStyle(color: c.muted)),
@@ -142,8 +141,7 @@ class _SignedIn extends ConsumerWidget {
       await ref.read(accountProvider.notifier).signOut();
     } catch (_) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(const SnackBar(content: Text('Couldn’t sign out. Try again.')));
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Couldn’t sign out. Try again.')));
       }
     }
   }
@@ -184,8 +182,8 @@ class _SignedIn extends ConsumerWidget {
             title: const Text('Messages++ on the web'),
             subtitle: const Text('Write on a computer; this phone sends'),
             trailing: Icon(Icons.open_in_new, color: c.muted),
-            onTap: () => launchUrl(Uri.parse('${ContactsPlusConfig.messagesWeb}/app'),
-                mode: LaunchMode.externalApplication),
+            onTap: () =>
+                launchUrl(Uri.parse('${ContactsPlusConfig.messagesWeb}/app'), mode: LaunchMode.externalApplication),
           ),
           const Divider(height: 1),
           ListTile(

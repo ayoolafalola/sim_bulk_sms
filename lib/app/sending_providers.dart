@@ -4,6 +4,7 @@ import '../data/repositories/attempt_repository.dart';
 import '../features/account/account_controller.dart';
 import '../features/sms_sending/send_orchestrator.dart';
 import '../platform/contacts_plus/contacts_chat_service.dart';
+import '../platform/contacts_plus/contacts_number_service.dart';
 import '../features/setup/setup_status.dart';
 import '../platform/background/background_send_service.dart';
 import '../domain/models/email_settings.dart';
@@ -40,6 +41,24 @@ final emailSenderFactoryProvider = Provider<EmailSender? Function(EmailSettings)
 /// Contacts++ chats (only does anything while signed in to Contacts++).
 final contactsChatServiceProvider = Provider((ref) => ContactsChatService(ref.watch(contactsPlusAuthProvider)));
 
+/// Texts from the member's own Contacts++ number (signed in only).
+final contactsNumberServiceProvider = Provider((ref) => ContactsNumberService(ref.watch(contactsPlusAuthProvider)));
+
+/// Bump to re-read [numberTextingProvider] (back from getting a number or adding credit).
+final numberTextingVersionProvider = StateProvider<int>((ref) => 0);
+
+/// The member's Contacts++ numbers, call credit and today's texts; null when
+/// signed out or offline (the SIMs still work).
+final numberTextingProvider = FutureProvider<NumberTexting?>((ref) async {
+  ref.watch(numberTextingVersionProvider);
+  ref.watch(accountProvider);
+  try {
+    return await ref.watch(contactsNumberServiceProvider).overview();
+  } catch (_) {
+    return null;
+  }
+});
+
 final chatFirstProvider = FutureProvider<bool>((ref) {
   ref.watch(dataVersionProvider);
   return ref.watch(settingsRepositoryProvider).chatFirst();
@@ -56,6 +75,7 @@ final sendOrchestratorProvider = Provider((ref) {
     emailSender: () async => senderFor(await settings.loadEmail()),
     chats: ContactsChatSender(ref.watch(contactsChatServiceProvider)),
     chatFirstEnabled: settings.chatFirst,
+    numbers: ContactsNumberSender(ref.watch(contactsNumberServiceProvider)),
   )..start();
   ref.onDispose(o.dispose);
   return o;

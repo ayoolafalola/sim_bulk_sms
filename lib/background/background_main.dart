@@ -14,6 +14,7 @@ import '../features/scheduling/schedule_runner.dart';
 import '../features/relay/relay_runner.dart';
 import '../features/sms_sending/send_orchestrator.dart';
 import '../platform/contacts_plus/contacts_chat_service.dart';
+import '../platform/contacts_plus/contacts_number_service.dart';
 import '../platform/contacts_plus/contacts_plus_auth.dart';
 import '../platform/email/email_senders.dart';
 import '../platform/email/google_gmail_auth.dart';
@@ -45,15 +46,30 @@ Future<void> backgroundMain() async {
       // Scheduled runs chat with Contacts++ members too (when signed in).
       chats: ContactsChatSender(ContactsChatService(ContactsPlusAuth())),
       chatFirstEnabled: settings.chatFirst,
+      // Campaigns sent from the Contacts++ number (Send settings or the campaign).
+      numbers: ContactsNumberSender(ContactsNumberService(ContactsPlusAuth())),
     )..start();
-    RelayRunner relay() => RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
+    RelayRunner relay() =>
+        RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
     final composer = CampaignComposer(
-        contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns, proStatus: settings.loadPro,
+        contacts: ContactRepository(db),
+        groups: GroupRepository(db),
+        campaigns: campaigns,
+        proStatus: settings.loadPro,
         sharedValues: () => contactsPlusSharedValues(ContactsPlusAuth()));
     await BackgroundJob(
-      host: host, sms: sms, orchestrator: orchestrator, campaigns: campaigns, schedules: schedules,
-      runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer, proStatus: settings.loadPro),
-      birthdays: BirthdayRunner(db: db, settings: settings, contacts: ContactRepository(db), groups: GroupRepository(db),
+      host: host,
+      sms: sms,
+      orchestrator: orchestrator,
+      campaigns: campaigns,
+      schedules: schedules,
+      runner:
+          ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer, proStatus: settings.loadPro),
+      birthdays: BirthdayRunner(
+          db: db,
+          settings: settings,
+          contacts: ContactRepository(db),
+          groups: GroupRepository(db),
           campaigns: campaigns),
       reportRelay: () => relay().reportResults(),
       claimRelay: () async {

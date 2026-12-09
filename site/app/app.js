@@ -8,7 +8,7 @@ const CONTACTS_WEB = 'https://contacts.comeriver.com';
 const CLIENT_ID = 'messages-web';
 const REDIRECT = `${location.origin}/app/callback`;
 const SCOPES = ['profile.basic.read', 'session.manage', 'backup.read', 'backup.write', 'relay.queue', 'developer.keys',
-  'contacts.lookup', 'messages.read', 'messages.send'];
+  'contacts.lookup', 'messages.read', 'messages.send', 'number_texts.read', 'number_texts.send'];
 const BATCH_MAX = 1000;
 
 // ---------- small helpers ----------
@@ -88,7 +88,9 @@ async function signIn() {
   const verifier = randomToken(64), state = randomToken(24);
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   once.set('mpw_verifier', verifier); once.set('mpw_state', state);
-  const u = new URL(`${CONTACTS_WEB}/app-authorize`);
+  // /connect, a page the phone apps don't claim: a phone's browser stays in
+  // the browser instead of opening the Contacts++ app.
+  const u = new URL(`${CONTACTS_WEB}/connect`);
   Object.entries({ client_id: CLIENT_ID, redirect_uri: REDIRECT, code_challenge: challenge, state, scopes: SCOPES.join(' ') })
     .forEach(([k, v]) => u.searchParams.set(k, v));
   location.href = u.toString();
@@ -106,7 +108,12 @@ async function finishSignIn(query) {
       device_name: `Messages++ on the web (${navigator.userAgent.includes('Mac') ? 'Mac' : navigator.userAgent.includes('Windows') ? 'Windows' : 'browser'})`.slice(0, 120),
       platform: 'web',
     } });
+    // Signing in again (to allow more) replaces this browser's session.
+    const previous = session.token;
     session.save(data.tokens);
+    if (previous && previous !== data.tokens.access_token) {
+      fetch(`${API}/auth/logout`, { method: 'POST', headers: { Authorization: `Bearer ${previous}`, Accept: 'application/json' } }).catch(() => {});
+    }
     store.set('mpw_me', JSON.stringify(data.user));
     store.del('mpw_signed_out');
     try { sessionStorage.removeItem('mpw_auto'); } catch { /* private mode */ }
@@ -206,6 +213,16 @@ function viewWelcome() {
 
 let phonesCache = null;
 async function phones() { phonesCache ??= (await api('/messages-plus/phones')).phones; return phonesCache; }
+// The member's own Contacts++ numbers, call credit and today's texts (null: couldn't tell).
+async function numberTexting() {
+  try { return await api('/phone-numbers/texting'); }
+  catch (e) { return e.body?.errors?.[0]?.code === 'insufficient_scope' ? { notAllowed: true, numbers: [] } : null; }
+}
+const CONTACTS_NUMBERS = 'https://contacts.comeriver.com/app/numbers';
+const cents = c => c < 100 ? `${Math.round(c * 10) / 10}¢` : `$${(c / 100).toFixed(2)}`;
+const COUNTRY = { NG: 'Nigeria', GH: 'Ghana', KE: 'Kenya', ZA: 'South Africa', US: 'the United States', CA: 'Canada', GB: 'the United Kingdom', IE: 'Ireland', DE: 'Germany', FR: 'France', AE: 'the United Arab Emirates', IN: 'India' };
+const countryName = iso => COUNTRY[iso] || iso;
+const listWords = a => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} and ${a[a.length - 1]}`;
 
 async function viewSend(query) {
   const people = records.list('contact').sort((a, b) => String(a.data.name).localeCompare(String(b.data.name)));
@@ -229,8 +246,10 @@ async function viewSend(query) {
         <div class="grow" data-sim-field hidden><label for="sim">SIM</label><select id="sim"></select></div>
         <div class="grow"><label for="when">When</label><input id="when" type="datetime-local"></div>
       </div>
+      <p class="small muted" data-number-hint hidden></p>
     </div>
     <div class="card"><h2 style="margin-top:0">Preview</h2><div class="preview" data-preview>Write a message to see what people get.</div></div>
+    <div data-cost></div>
     <div class="row"><button class="btn" data-send>➤ Send from my phone</button><span class="muted small" data-status role="status"></span></div>
     <div data-progress></div>`);
 
@@ -261,10 +280,32 @@ async function viewSend(query) {
   if (query.get('group')) view().querySelector(`[data-group="${CSS.escape(query.get('group'))}"]`)?.click();
   update();
 
+  // From the Contacts++ number the server sends, paid from call credit: no phone or SIM.
+  const numberId = () => ($('#phone').value.startsWith('number:') ? $('#phone').value.slice(7) : null);
+  let texting = null;
+  const showFrom = () => {
+    const viaNumber = !!numberId();
+    $('[data-send]').textContent = viaNumber ? '➤ Check the cost and send' : '➤ Send from my phone';
+    $('[data-phones]').hidden = viaNumber || !$('[data-phones]').textContent;
+    if (viaNumber) $('[data-sim-field]').hidden = true;
+    $('[data-cost]').innerHTML = '';
+    const hint = $('[data-number-hint]');
+    hint.hidden = !texting;
+    if (texting && viaNumber) hint.textContent = `Contacts++ sends these, even with your phone off. They're paid from your call credit (${cents(texting.available_cents)} left), up to ${texting.max_per_day} texts a day. Texts to other countries cost more and may not arrive.`;
+    else if (texting?.notAllowed) {
+      hint.innerHTML = html`Have a Contacts++ number? <a href="#" data-allow-number>Allow sending from it</a>, paid from your call credit. You see the cost before anything goes.`.s;
+      $('[data-allow-number]', hint).addEventListener('click', e => { e.preventDefault(); signIn(); });
+    }
+    else if (texting && texting.numbers.length) hint.textContent = 'You can also send from your Contacts++ number: choose it in “Send from”.';
+    else if (texting) hint.innerHTML = html`Want to text without your phone? <a href="${CONTACTS_NUMBERS}" target="_blank" rel="noopener">Get a Contacts++ number</a>: a second number that keeps your SIM number private.`.s;
+  };
   try {
-    const list = await phones();
+    const [list, t] = await Promise.all([phones(), numberTexting()]);
+    texting = t;
     const select = $('#phone');
     list.forEach(p => select.append(new Option(`${p.name}${p.sends_automatically ? '' : ' (you tap Send on it)'}`, p.id)));
+    (texting?.numbers || []).filter(n => n.ready).forEach(n => select.append(new Option(`Contacts++ number · ${n.number}`, `number:${n.id}`)));
+    select.addEventListener('change', showFrom);
     // The SIMs of the chosen phone (or, for any phone, the slots they share).
     const sims = () => {
       const chosen = list.filter(p => !select.value || p.id === select.value).filter(p => p.sends_automatically);
@@ -274,7 +315,7 @@ async function viewSend(query) {
     };
     const showSims = () => {
       const field = $('[data-sim-field]'), sim = $('#sim'), was = sim.value, options = sims();
-      field.hidden = options.length < 2;
+      field.hidden = options.length < 2 || !!numberId();
       sim.innerHTML = '';
       sim.append(new Option('As set on the phone', ''));
       options.forEach(s => sim.append(new Option(`SIM ${s.slot}${s.label ? ` · ${s.label}` : ''}`, String(s.slot))));
@@ -284,9 +325,40 @@ async function viewSend(query) {
     select.addEventListener('change', showSims);
     showSims();
     const b = $('[data-phones]');
-    if (!list.length) { b.hidden = false; b.textContent = 'Sign in to Messages++ on your phone with this Contacts++ account first: it sends the texts.'; }
+    if (!list.length && texting?.numbers?.some(n => n.ready)) { select.value = `number:${texting.numbers.find(n => n.ready).id}`; showSims(); }
+    else if (!list.length) { b.hidden = false; b.textContent = 'Sign in to Messages++ on your phone with this Contacts++ account first: it sends the texts.'; }
     else if (list.every(p => !p.sends_automatically)) { b.hidden = false; b.textContent = 'Your iPhone asks you to tap Send for each text (chats to Contacts++ members go by themselves).'; }
+    showFrom();
   } catch (e) { toast(e.message); }
+
+  // The cost before anything goes from the number: per country, against the
+  // call credit and today's texts. Resolves to the agreed cost, or null.
+  const agreeCost = async messages => {
+    const box = $('[data-cost]');
+    box.innerHTML = html`<div class="card loading">Working out the cost…</div>`.s;
+    let e;
+    try { e = (await api(`/phone-numbers/${numberId()}/texts/estimate`, { method: 'POST', body: { texts: messages.map(m => ({ to: m.to, body: m.body })) } })).estimate; }
+    catch (err) { box.innerHTML = ''; toast(err.message); return null; }
+    const abroad = e.countries.filter(c => c.foreign);
+    const skipped = e.invalid + e.unavailable + e.opted_out;
+    const short = e.total_cents - e.available_cents;
+    const blocked = e.can_send === 0 || short > 0 || e.can_send > e.remaining_today;
+    box.innerHTML = html`<div class="card">
+      <h2 style="margin-top:0">Send from ${e.number}?</h2>
+      <p><strong>${e.can_send} ${e.can_send === 1 ? 'text' : 'texts'} · ${cents(e.total_cents)}</strong> <span class="muted">of your ${cents(e.available_cents)} call credit</span></p>
+      ${e.countries.length > 1 ? html`<ul class="small muted">${e.countries.map(c => html`<li>${countryName(c.country_iso)}: ${c.texts} · ${cents(c.cents)}</li>`)}</ul>` : ''}
+      ${abroad.length ? html`<div class="banner">Texts to ${listWords(abroad.map(c => countryName(c.country_iso)))} cost more from this number, and carriers there may not deliver them. Your phone’s SIM is usually cheaper and surer: choose your phone in “Send from” for those.</div>` : ''}
+      ${skipped ? html`<p class="small muted">${skipped} ${skipped === 1 ? 'number can’t' : 'numbers can’t'} get texts from this number and won’t be sent.</p>` : ''}
+      ${e.can_send > e.remaining_today ? html`<div class="banner">Your number can send ${e.remaining_today} more texts today. Send to fewer people, or from your phone.</div>` : ''}
+      ${short > 0 ? html`<div class="banner">Add ${cents(short)} of call credit to send these. <a href="${CONTACTS_NUMBERS}/credit" target="_blank" rel="noopener">Add credit in Contacts++</a></div>` : ''}
+      <div class="row"><button class="btn" data-agree ${blocked ? 'disabled' : ''}>➤ Send for ${cents(e.total_cents)}</button><button class="btn secondary" data-disagree>Cancel</button></div>
+    </div>`.s;
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return new Promise(resolve => {
+      $('[data-agree]', box).addEventListener('click', () => { box.innerHTML = ''; resolve(e.total_cents); });
+      $('[data-disagree]', box).addEventListener('click', () => { box.innerHTML = ''; resolve(null); });
+    });
+  };
 
   $('[data-send]').addEventListener('click', async ev => {
     const list = recipients(), body = $('#body').value.trim();
@@ -295,24 +367,33 @@ async function viewSend(query) {
     const messages = list.map(p => ({ to: p.phone, body: renderTemplate(body, p), name: p.name || undefined }));
     const chunks = []; for (let i = 0; i < messages.length; i += BATCH_MAX) chunks.push(messages.slice(i, i + BATCH_MAX));
     const sendAt = $('#when').value ? new Date($('#when').value).toISOString() : undefined;
+    const fromNumber = numberId();
     ev.target.disabled = true;
+    const agreed = fromNumber ? await agreeCost(messages) : undefined;
+    if (fromNumber && agreed == null) { ev.target.disabled = false; return; }
     const progress = $('[data-progress]');
     const steps = chunks.map((_, i) => `Queuing ${Math.min((i + 1) * BATCH_MAX, messages.length)} of ${messages.length}`);
-    const show = (done, now) => { progress.innerHTML = html`<div class="card"><strong>${now + 1}/${steps.length + 1} · ${now < steps.length ? steps[now] : 'Waking your phone'}</strong>
+    const lastStep = fromNumber ? 'Sending from your Contacts++ number' : 'Waking your phone';
+    const show = (done, now) => { progress.innerHTML = html`<div class="card"><strong>${now + 1}/${steps.length + 1} · ${now < steps.length ? steps[now] : lastStep}</strong>
       <div class="bar" style="margin-top:8px"><span style="width:${Math.round((done / (steps.length + 1)) * 100)}%"></span></div>
-      <ul class="steps">${[...steps, 'Waking your phone'].map((s, i) => html`<li class="${i < done ? 'done' : i === now ? 'now' : 'todo'}">${s}</li>`)}</ul></div>`.s; };
+      <ul class="steps">${[...steps, lastStep].map((s, i) => html`<li class="${i < done ? 'done' : i === now ? 'now' : 'todo'}">${s}</li>`)}</ul></div>`.s; };
     let rejected = 0, last;
     try {
       for (let i = 0; i < chunks.length; i++) {
         show(i, i);
         const res = await api('/messages-plus/relay/batches', { method: 'POST', body: {
-          name: $('#name').value || undefined, phone_id: $('#phone').value || undefined, send_at: sendAt, messages: chunks[i],
-          sim: $('[data-sim-field]').hidden ? undefined : $('#sim').value || undefined,
+          name: $('#name').value || undefined, send_at: sendAt, messages: chunks[i],
+          ...(fromNumber ? { number_id: fromNumber, agreed_cents: agreed } : {
+            phone_id: $('#phone').value || undefined,
+            sim: $('[data-sim-field]').hidden ? undefined : $('#sim').value || undefined,
+          }),
         } });
         rejected += res.rejected.length; last = res.batch;
       }
       show(steps.length + 1, steps.length);
-      toast(rejected ? `Queued. ${rejected} number(s) weren't valid and were left out.` : sendAt ? 'Scheduled. Your phone sends it then.' : 'Sent to your phone.');
+      toast(rejected ? `Queued. ${rejected} number(s) weren't valid and were left out.`
+        : fromNumber ? (sendAt ? 'Scheduled. Contacts++ sends it from your number then.' : 'Sending from your Contacts++ number.')
+        : sendAt ? 'Scheduled. Your phone sends it then.' : 'Sent to your phone.');
       go(`/app/sends/${last.id}`);
     } catch (e) {
       progress.innerHTML = '';
@@ -355,10 +436,10 @@ async function viewSend1(id) {
     const b = data.batch, open = (b.counts.queued || 0) > 0;
     $('[data-head]').className = '';
     $('[data-head]').innerHTML = html`<h1>${b.name || 'Web send'}</h1>
-      <p class="muted">${when(b.created_at)}${b.send_at ? ` · scheduled for ${when(b.send_at)}` : ''}${b.sim ? ` · ${b.sim === 'all' ? 'all SIMs in turn' : `SIM ${b.sim}`}` : ''}</p>
+      <p class="muted">${when(b.created_at)}${b.send_at ? ` · scheduled for ${when(b.send_at)}` : ''}${b.number ? ` · from your Contacts++ number ${b.number}` : b.sim ? ` · ${b.sim === 'all' ? 'all SIMs in turn' : `SIM ${b.sim}`}` : ''}</p>
       <div class="card"><strong>${summary(b.counts) || 'Waiting'}</strong>
       <div class="bar" style="margin-top:8px"><span style="width:${Math.round((((b.counts.sent || 0) + (b.counts.delivered || 0) + (b.counts.failed || 0) + (b.counts.opted_out || 0)) / Math.max(1, b.total)) * 100)}%"></span></div>
-      ${open ? html`<p class="small muted">Waiting texts expire ${when(b.expires_at)} if no phone picks them up.</p><button class="btn danger" data-cancel>✕ Cancel waiting texts</button>` : ''}</div>`.s;
+      ${open ? html`<p class="small muted">${b.number ? 'Contacts++ is sending these now.' : `Waiting texts expire ${when(b.expires_at)} if no phone picks them up.`}</p><button class="btn danger" data-cancel>✕ Cancel waiting texts</button>` : ''}</div>`.s;
     $('[data-cancel]')?.addEventListener('click', async ev => {
       ev.target.disabled = true;
       try { const r = await api(`/messages-plus/relay/batches/${id}`, { method: 'DELETE' }); toast(`${r.cancelled} cancelled.`); head(); }

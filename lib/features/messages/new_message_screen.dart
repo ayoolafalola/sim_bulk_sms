@@ -57,7 +57,12 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
       if (!ok && ask) ok = await svc.requestPermission();
       if (!ok) return;
       final all = await svc.load();
-      if (mounted) setState(() { _phone = all; _phoneAllowed = true; });
+      if (mounted) {
+        setState(() {
+          _phone = all;
+          _phoneAllowed = true;
+        });
+      }
     } catch (_) {/* not available on this platform */}
   }
 
@@ -76,6 +81,15 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
     final svc = ref.read(messagesServiceProvider);
     final isDefault = await svc?.isDefault() ?? false;
     if (!mounted) return;
+    final fromNumber = (ref.read(numberTextingProvider).valueOrNull?.numbers ?? const []).any((n) => n.ready);
+    if (!isDefault && fromNumber && _picked.length == 1) {
+      // Texts go from your Contacts++ number here: the conversation, ready to send.
+      context.pushReplacement(Uri(path: '/messages/compose', queryParameters: {
+        'to': _picked.first.address,
+        'body': body,
+      }).toString());
+      return;
+    }
     if (!isDefault) {
       // Not the default messaging app: hand the first one to the Messages app.
       await ref.read(messagesAppProvider)?.open(_picked.first.address, body);
@@ -93,7 +107,8 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
       if (mounted) context.pushReplacement('/messages/thread/$thread');
     } else {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(ok == _picked.length ? 'Sent to $ok people.' : 'Sent to $ok of ${_picked.length}. Check your signal.')));
+          content: Text(
+              ok == _picked.length ? 'Sent to $ok people.' : 'Sent to $ok of ${_picked.length}. Check your signal.')));
       context.pop();
     }
   }
@@ -103,13 +118,16 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
     final normalizer = ref.watch(phoneNormalizerProvider);
     final appContacts = ref.watch(allContactsProvider).valueOrNull ?? const [];
     final isDefault = ref.watch(isDefaultSmsProvider).valueOrNull ?? false;
+    final fromNumber = (ref.watch(numberTextingProvider).valueOrNull?.numbers ?? const []).any((n) => n.ready);
     final q = _query.trim().toLowerCase();
     final typed = q.isEmpty ? null : normalizer.normalize(_query);
     final suggestions = <Recipient>[
       if (typed != null && typed.isValid) Recipient(_query.trim(), typed.e164!),
       if (q.isNotEmpty) ...[
         for (final c in appContacts)
-          if ((c.name.toLowerCase().contains(q) || c.phoneRaw.contains(q) || (c.phoneNormalized?.contains(q) ?? false)) &&
+          if ((c.name.toLowerCase().contains(q) ||
+                  c.phoneRaw.contains(q) ||
+                  (c.phoneNormalized?.contains(q) ?? false)) &&
               c.phoneNormalized != null)
             Recipient(c.name, c.phoneNormalized!),
         for (final i in filterPhoneContacts(_phone, _query).take(30)) Recipient(_phone[i].name, _phone[i].phone),
@@ -132,7 +150,8 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
               minLines: 1,
               maxLines: 5,
               textCapitalization: TextCapitalization.sentences,
-              decoration: const InputDecoration(hintText: 'Text message'),
+              decoration: InputDecoration(
+                  hintText: !isDefault && fromNumber ? 'Text from your Contacts++ number' : 'Text message'),
               onChanged: (_) => setState(() {}),
             ),
           ),
@@ -167,8 +186,13 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
           if (!isDefault && _picked.length > 1)
             Padding(
               padding: const EdgeInsets.only(top: 8),
-              child: Text('To text several people at once, make this your default messaging app. '
-                  'Otherwise the first one opens in your Messages app.', style: TextStyle(color: c.muted)),
+              child: Text(
+                  fromNumber
+                      ? 'To text several people from your Contacts++ number, send a campaign. '
+                          'Here, the first one opens in your Messages app.'
+                      : 'To text several people at once, make this your default messaging app. '
+                          'Otherwise the first one opens in your Messages app.',
+                  style: TextStyle(color: c.muted)),
             ),
           if (!_phoneAllowed)
             Align(

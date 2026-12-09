@@ -139,7 +139,10 @@ class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListe
         content: Row(children: [
           const Icon(Icons.check_circle_outline, color: Colors.white),
           const SizedBox(width: 12),
-          Expanded(child: Text('Signed in as ${account.displayName}')),
+          Expanded(
+              child: Text(ref.read(contactsPlusAuthProvider).lastSignInAddedNumberTexts
+                  ? 'You can text from your Contacts++ number now'
+                  : 'Signed in as ${account.displayName}')),
         ]),
       ));
     } on ContactsPlusException catch (e) {
@@ -166,7 +169,11 @@ Uri? webLinkToApp(Uri uri) {
         if (q['to'] != null) 'to': q['to']!,
         if (q['text'] != null) 'body': q['text']!,
       }),
-    'group' => Uri(scheme: 'messagesplus', host: 'campaigns', path: '/new', queryParameters: q['text'] == null ? null : {'text': q['text']!}),
+    'group' => Uri(
+        scheme: 'messagesplus',
+        host: 'campaigns',
+        path: '/new',
+        queryParameters: q['text'] == null ? null : {'text': q['text']!}),
     _ => Uri(scheme: 'messagesplus', host: 'messages'),
   };
 }

@@ -36,4 +36,8 @@ abstract final class ContactsPlusConfig {
     'invitations.send',
     'activities.read',
   ];
+
+  /// Texting from the member's Contacts++ number spends their call credit, so
+  /// it's asked for separately, when they choose to use it.
+  static const numberTextScopes = <String>['number_texts.read', 'number_texts.send'];
 }

@@ -58,7 +58,8 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
           GoRoute(
               path: 'chat-to',
               parentNavigatorKey: rootNavigatorKey,
-              builder: (c, s) => ChatToScreen(phone: s.uri.queryParameters['to'] ?? '', name: s.uri.queryParameters['name'])),
+              builder: (c, s) =>
+                  ChatToScreen(phone: s.uri.queryParameters['to'] ?? '', name: s.uri.queryParameters['name'])),
           // A Contacts++ chat (from the Chats list, a notification or Contacts++).
           GoRoute(
               path: 'chat/:cid',
@@ -70,27 +71,32 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
           GoRoute(
               path: 'thread/:id',
               parentNavigatorKey: rootNavigatorKey,
-              builder: (c, s) => _withId(s, (id) => ConversationScreen(threadId: id, chatId: s.uri.queryParameters['chat']))),
+              builder: (c, s) =>
+                  _withId(s, (id) => ConversationScreen(threadId: id, chatId: s.uri.queryParameters['chat']))),
+          // A text to your Contacts++ number (a notification): that person's conversation.
+          GoRoute(
+              path: 'number/:nid/:other',
+              parentNavigatorKey: rootNavigatorKey,
+              builder: (c, s) => ConversationScreen(address: s.pathParameters['other'])),
           // A number to text (from another app or a notification), with an optional draft.
           GoRoute(
               path: 'compose',
               parentNavigatorKey: rootNavigatorKey,
               builder: (c, s) => ConversationScreen(
-                  address: s.uri.queryParameters['to'], draft: s.uri.queryParameters['body'])),
+                  address: s.uri.queryParameters['to'],
+                  draft: s.uri.queryParameters['body'],
+                  chatId: s.uri.queryParameters['chat'])),
         ]),
       ]),
       StatefulShellBranch(routes: [
         GoRoute(path: '/', builder: (c, s) => const DashboardScreen(), routes: [
           GoRoute(
-              path: 'birthdays',
-              parentNavigatorKey: rootNavigatorKey,
-              builder: (c, s) => const BirthdayWishesScreen()),
+              path: 'birthdays', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const BirthdayWishesScreen()),
           GoRoute(
               path: 'campaigns/new',
               parentNavigatorKey: rootNavigatorKey,
-              builder: (c, s) => CampaignEditorScreen(
-                  initialTemplate: s.uri.queryParameters['text'],
-                  initialContactIds: {
+              builder: (c, s) =>
+                  CampaignEditorScreen(initialTemplate: s.uri.queryParameters['text'], initialContactIds: {
                     for (final v in (s.uri.queryParameters['contacts'] ?? '').split(','))
                       if (int.tryParse(v) != null) int.parse(v)
                   })),
@@ -160,6 +166,5 @@ void openAppLink(Uri uri) {
   const known = ['/messages', '/campaigns', '/contacts', '/groups', '/settings', '/birthdays'];
   // Campaign screens live under the dashboard branch ('/campaigns/:id').
   final target = known.any((k) => path == k || path.startsWith('$k/')) ? path : '/messages';
-  appRouter.go(Uri(path: target, queryParameters: uri.queryParameters.isEmpty ? null : uri.queryParameters)
-      .toString());
+  appRouter.go(Uri(path: target, queryParameters: uri.queryParameters.isEmpty ? null : uri.queryParameters).toString());
 }

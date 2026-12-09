@@ -15,13 +15,14 @@ class SettingsRepository {
     final m = {for (final r in rows) r['key'] as String: r['value'] as String};
     int i(String k, int d) => int.tryParse(m[k] ?? '') ?? d;
     return SendSettings(
-      delaySeconds: i('delay_seconds', SendSettings.defaultDelaySeconds)
-          .clamp(SendSettings.minDelay, SendSettings.maxDelay),
+      delaySeconds:
+          i('delay_seconds', SendSettings.defaultDelaySeconds).clamp(SendSettings.minDelay, SendSettings.maxDelay),
       hourlyLimit: i('hourly_limit', SendSettings.defaultHourlyLimit).clamp(0, 100000),
       dailyLimit: i('daily_limit', SendSettings.defaultDailyLimit).clamp(0, 100000),
       defaultRegion: m['default_region'] ?? SendSettings.defaultRegionCode,
       useAllSims: m['use_all_sims'] == '1',
       simSlot: int.tryParse(m['sim_slot'] ?? ''),
+      numberId: (m['from_number_id'] ?? '').isEmpty ? null : m['from_number_id'],
     );
   }
 
@@ -34,6 +35,7 @@ class SettingsRepository {
           'default_region': s.defaultRegion,
           'use_all_sims': s.useAllSims ? '1' : '0',
           'sim_slot': '${s.simSlot ?? ''}',
+          'from_number_id': s.numberId ?? '',
         }.entries) {
           b.insert('app_settings', {'key': e.key, 'value': e.value}, conflictAlgorithm: ConflictAlgorithm.replace);
         }
@@ -44,16 +46,24 @@ class SettingsRepository {
   Future<bool> flag(String key) async =>
       (await _db.query('app_settings', where: 'key = ?', whereArgs: [key])).firstOrNull?['value'] == '1';
 
-  Future<void> setFlag(String key, bool on) => _db.insert('app_settings', {'key': key, 'value': on ? '1' : '0'},
-      conflictAlgorithm: ConflictAlgorithm.replace);
+  Future<void> setFlag(String key, bool on) =>
+      _db.insert('app_settings', {'key': key, 'value': on ? '1' : '0'}, conflictAlgorithm: ConflictAlgorithm.replace);
 
   /// The SIM chosen for a conversation (dual-SIM phones), or null.
   Future<int?> simForThread(int threadId) async => int.tryParse(
       (await _db.query('app_settings', where: 'key = ?', whereArgs: ['sim_thread_$threadId'])).firstOrNull?['value']
-              as String? ?? '');
+              as String? ??
+          '');
 
-  Future<void> setSimForThread(int threadId, int subId) => _db.insert(
-      'app_settings', {'key': 'sim_thread_$threadId', 'value': '$subId'}, conflictAlgorithm: ConflictAlgorithm.replace);
+  Future<void> setSimForThread(int threadId, int subId) =>
+      _db.insert('app_settings', {'key': 'sim_thread_$threadId', 'value': '$subId'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+
+  /// The conversation's Contacts++ number choice: its id, '' when a SIM was
+  /// chosen there instead, or null when nothing was chosen there.
+  Future<String?> numberForThread(int threadId) => _get('number_thread_$threadId');
+
+  Future<void> setNumberForThread(int threadId, String? numberId) => _set('number_thread_$threadId', numberId ?? '');
 
   Future<String?> _get(String key) async =>
       (await _db.query('app_settings', where: 'key = ?', whereArgs: [key])).firstOrNull?['value'] as String?;
@@ -61,7 +71,8 @@ class SettingsRepository {
       _db.insert('app_settings', {'key': key, 'value': value}, conflictAlgorithm: ConflictAlgorithm.replace);
 
   /// Phone-contacts sync: true (on), false (declined / turned off), null (not asked yet).
-  Future<bool?> contactsSync() async => switch (await _get('contacts_sync')) { 'on' => true, 'off' => false, _ => null };
+  Future<bool?> contactsSync() async =>
+      switch (await _get('contacts_sync')) { 'on' => true, 'off' => false, _ => null };
   Future<void> setContactsSync(bool on) => _set('contacts_sync', on ? 'on' : 'off');
 
   /// Phone clock (ms) of the last contacts sync; 0 = never (next sync reads everything).

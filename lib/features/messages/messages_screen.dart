@@ -131,6 +131,31 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     );
   }
 
+  /// On phones that can't send texts themselves: a text from your
+  /// Contacts++ number, or a Contacts++ chat.
+  Future<void> _newSheet() async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.dialpad_outlined),
+            title: const Text('Text from your Contacts++ number'),
+            subtitle: const Text('To any phone, paid from your call credit'),
+            onTap: () => Navigator.pop(ctx, '/messages/new'),
+          ),
+          ListTile(
+            leading: const Icon(Icons.forum_outlined),
+            title: const Text('Contacts++ chat'),
+            subtitle: const Text('Free, with people on Contacts++'),
+            onTap: () => Navigator.pop(ctx, '/messages/new-chat'),
+          ),
+        ]),
+      ),
+    );
+    if (picked != null && mounted) context.push(picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     final svc = ref.watch(messagesServiceProvider);
@@ -142,6 +167,9 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     final unreadChats = ref.watch(unreadChatsProvider);
     // Texts live here only on Android while this is the default messaging app.
     final hasTexts = svc != null && isDefault == true;
+    // Phones that can't read texts can still text from your Contacts++ number.
+    final numberChats = (ref.watch(numberThreadsProvider).valueOrNull ?? const []).isNotEmpty;
+    final canTextFromNumber = (ref.watch(numberTextingProvider).valueOrNull?.numbers ?? const []).any((n) => n.ready);
     final view = !hasTexts ? _View.chats : (signedIn ? _view : _View.texts);
     final searchable = hasTexts && view != _View.chats;
     final selected = searchable ? _selected : null;
@@ -149,6 +177,14 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     Widget body;
     if (svc != null && isDefault == null) {
       body = const Center(child: CircularProgressIndicator());
+    } else if (view == _View.chats && !hasTexts && signedIn && numberChats) {
+      // No texts to read here, but your Contacts++ number has conversations:
+      // they share the list with your chats (one row per person).
+      body = ref.watch(mergedInboxProvider).when(
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => const ChatsList(),
+            data: _mergedList,
+          );
     } else if (view == _View.chats) {
       body = accountState.isLoading && !accountState.hasValue
           ? const Center(child: CircularProgressIndicator())
@@ -182,9 +218,9 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
             : signedIn
                 ? FloatingActionButton.extended(
                     heroTag: 'fab-messages',
-                    onPressed: () => context.push('/messages/new-chat'),
+                    onPressed: () => canTextFromNumber ? _newSheet() : context.push('/messages/new-chat'),
                     icon: const Icon(Icons.edit_outlined),
-                    label: const Text('New chat'),
+                    label: Text(canTextFromNumber ? 'New' : 'New chat'),
                   )
                 : null;
     return PopScope(
@@ -351,7 +387,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
       if (e.chat == null && _hiddenThreads.contains(e.text?.threadId)) return false;
       if (_filter == _Filter.unread && e.unread == 0) return false;
       if (_filter == _Filter.campaign && !fromCampaign(e)) return false;
-      return _matchesQuery(e.title, e.snippet, e.text?.addresses ?? const []);
+      return _matchesQuery(e.title, e.snippet, e.text?.addresses ?? [if (e.number != null) e.number!.other]);
     }).toList();
     _selectable = [
       for (final e in shown)
@@ -498,8 +534,14 @@ class _MergedTile extends StatelessWidget {
     if (t != null) {
       context.push(
           Uri(path: '/messages/thread/${t.threadId}', queryParameters: c == null ? null : {'chat': c.id}).toString());
+    } else if (c != null && e.number != null) {
+      // Their chat and their texts on your Contacts++ number, together.
+      context.push(Uri(path: '/messages/compose', queryParameters: {'to': e.number!.other, 'chat': c.id}).toString());
+    } else if (c != null) {
+      context.push(Uri(path: '/messages/chat/${c.id}', queryParameters: {'title': c.title}).toString());
     } else {
-      context.push(Uri(path: '/messages/chat/${c!.id}', queryParameters: {'title': c.title}).toString());
+      // Only texts on your Contacts++ number so far: the conversation with that number.
+      context.push(Uri(path: '/messages/compose', queryParameters: {'to': e.number!.other}).toString());
     }
   }
 
@@ -509,6 +551,7 @@ class _MergedTile extends StatelessWidget {
     final muted = AppColors.of(context).muted;
     final scheme = Theme.of(context).colorScheme;
     final chat = e.latestSource == MessageSource.chat;
+    final number = e.latestSource == MessageSource.number;
     final on = selected;
     return InkWell(
       onTap: on != null ? onSelect : () => _open(context),
@@ -551,9 +594,23 @@ class _MergedTile extends StatelessWidget {
               const SizedBox(height: 2),
               Row(children: [
                 Tooltip(
-                  message: chat ? 'Latest message: Contacts++ chat' : 'Latest message: SMS',
-                  child: Icon(chat ? Icons.forum_outlined : Icons.sms_outlined,
-                      size: 15, color: chat ? scheme.tertiary : muted),
+                  message: chat
+                      ? 'Latest message: Contacts++ chat'
+                      : number
+                          ? 'Latest message: your Contacts++ number'
+                          : 'Latest message: SMS',
+                  child: Icon(
+                      chat
+                          ? Icons.forum_outlined
+                          : number
+                              ? Icons.dialpad_outlined
+                              : Icons.sms_outlined,
+                      size: 15,
+                      color: chat
+                          ? scheme.tertiary
+                          : number
+                              ? scheme.secondary
+                              : muted),
                 ),
                 const SizedBox(width: 5),
                 Expanded(

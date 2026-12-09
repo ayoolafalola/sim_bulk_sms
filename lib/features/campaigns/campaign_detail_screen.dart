@@ -8,7 +8,10 @@ import '../../app/sending_providers.dart';
 import '../../data/repositories/attempt_repository.dart';
 import '../../domain/models/campaign.dart';
 import '../../domain/models/pro.dart';
+import '../../platform/contacts_plus/contacts_number_service.dart';
+import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/email/email_sender.dart';
+import '../numbers/number_ui.dart';
 import '../../domain/models/statuses.dart';
 import '../../domain/services/campaign_planner.dart';
 import '../../platform/sms/ios_sms_service.dart';
@@ -110,6 +113,70 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
     }
   }
 
+  Future<String?> _askNumberSend(NumberEstimate estimate, int emails) =>
+      confirmNumberSend(context, estimate, emails: emails);
+
+  /// Prices the texts, asks (cost, texts abroad, today's limit), then sends
+  /// them from the member's Contacts++ number, with any emails.
+  Future<void> _sendFromNumber(String numberId, List<CampaignRecipient> pending, int emails) async {
+    final signature = await ref.read(campaignRepositoryProvider).signatureOff(_id)
+        ? null
+        : await ref.read(settingsRepositoryProvider).signature();
+    if (!mounted) return;
+    setState(() => _busy = true);
+    NumberEstimate? estimate;
+    String? problem;
+    var notAllowed = false;
+    try {
+      estimate = await ref.read(contactsNumberServiceProvider).estimate(numberId, [
+        for (final r in pending) (to: r.phone, body: withSignature(r.renderedMessage, signature)),
+      ]);
+    } on ContactsPlusException catch (e) {
+      notAllowed = e.code == 'insufficient_scope';
+      problem = e.statusCode == 404
+          ? 'That Contacts++ number is no longer yours. Choose what texts go from in Settings › Send.'
+          : e.message;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (notAllowed) {
+      // Sessions from before texting from the number had its own permission.
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: const Text('Allow Messages++ to text from your Contacts++ number, then send again.'),
+        action: SnackBarAction(label: 'Allow', onPressed: () => allowNumberTexts(context, ref)),
+      ));
+      return;
+    }
+    if (problem != null) _snack(problem);
+    if (estimate == null) return;
+    switch (await _askNumberSend(estimate, emails)) {
+      case 'credit':
+        await openContactsNumbers(ref, ContactsNumberService.addCreditUrl);
+        return;
+      case 'send':
+        break;
+      default:
+        return;
+    }
+    final bg = ref.read(backgroundSendServiceProvider);
+    if (bg != null) {
+      if (!await bg.startSend(_id)) {
+        _snack('Could not start sending. Please try again.');
+        return;
+      }
+      _snack('Sending from your Contacts++ number. You can leave the app; progress shows in a notification.');
+    } else {
+      _snack('Sending from your Contacts++ number. Keep Messages++ open until it finishes.');
+      unawaited(ref.read(sendOrchestratorProvider).runAndroid(_id).then((_) => _refresh(), onError: (Object e) {
+        _snack('$e');
+        _refresh();
+      }));
+    }
+    ref.read(numberTextingVersionProvider.notifier).state++;
+    _watchUntil = DateTime.now().add(const Duration(seconds: 15));
+    _refresh();
+  }
+
   Future<void> _send(Campaign c, SmsCapabilities caps, List<CampaignRecipient> recipients) async {
     final allPending = recipients.where((r) => r.status == RecipientStatus.pending).toList();
     final pending = allPending.where((r) => !r.isEmail).toList();
@@ -123,13 +190,21 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
         return;
       }
     }
+    // From the Contacts++ number (chosen on the web or in Send settings): the
+    // server sends, on any phone, after you agree to the cost.
+    final numberId = c.subscriptionId == null
+        ? numberIdOf(c.simChoice ?? (await ref.read(settingsRepositoryProvider).load()).simChoice)
+        : null;
+    if (numberId != null && pending.isNotEmpty) {
+      await _sendFromNumber(numberId, pending, emails);
+      return;
+    }
     final directSms = caps.platform == SmsPlatform.android && caps.canSendDirectly;
     if (emails > 0 && (pending.isEmpty || !directSms)) {
       // Emails go by themselves; texts (if any) then follow the usual flow below.
       if (pending.isEmpty &&
           !await _confirm('Send $emails ${emails == 1 ? 'email' : 'emails'}?',
-              'They go out through ${cfg.providerLabel} from ${cfg.senderAddress}.',
-              'Send')) {
+              'They go out through ${cfg.providerLabel} from ${cfg.senderAddress}.', 'Send')) {
         return;
       }
       final bg = ref.read(backgroundSendServiceProvider);
@@ -154,7 +229,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
         }
         if (mode == null) return;
       } else if (c.status == CampaignStatus.ready &&
-          !await _confirm('Start sending?',
+          !await _confirm(
+              'Start sending?',
               'Messages will open one at a time. You tap Send in Messages for each of the ${pending.length} recipients.',
               'Start')) {
         return;
@@ -240,7 +316,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
         return;
       }
       if (c.status == CampaignStatus.ready &&
-          !await _confirm('Send through your Messages app?',
+          !await _confirm(
+              'Send through your Messages app?',
               'Automatic sending is off, so each of the ${pending.length} messages opens in your Messages app with '
                   'everything filled in. Tap Send there, then come back and confirm.',
               'Start')) {
@@ -326,7 +403,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
               'The phone can\'t tell the app whether you tapped Send.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not sent')),
-            FilledButton.icon(onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.done_all), label: const Text('Sent')),
+            FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.done_all), label: const Text('Sent')),
           ],
         ),
       );
@@ -366,7 +444,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           content: Text('Message ${m.position} of ${m.total}. The phone can\'t tell the app whether you tapped Send.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Not sent')),
-            FilledButton.icon(onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.done_all), label: const Text('Sent')),
+            FilledButton.icon(
+                onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.done_all), label: const Text('Sent')),
           ],
         ),
       );
@@ -539,13 +618,16 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       loading: () => Scaffold(appBar: AppBar(), body: const Center(child: CircularProgressIndicator())),
       error: (e, _) => Scaffold(appBar: AppBar(), body: const Center(child: Text('Could not load this campaign.'))),
       data: (c) {
-        if (c == null) return Scaffold(appBar: AppBar(), body: const Center(child: Text('This campaign no longer exists.')));
+        if (c == null) {
+          return Scaffold(appBar: AppBar(), body: const Center(child: Text('This campaign no longer exists.')));
+        }
         final list = recipients.valueOrNull ?? const <CampaignRecipient>[];
         final editable = c.status == CampaignStatus.draft || c.status == CampaignStatus.ready;
         return Scaffold(
           appBar: AppBar(title: Text(c.name), actions: [
             if (editable)
-              IconButton(tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: () => context.go('/campaigns/$_id/edit')),
+              IconButton(
+                  tooltip: 'Edit', icon: const Icon(Icons.edit), onPressed: () => context.go('/campaigns/$_id/edit')),
             if (!_live.contains(c.status))
               IconButton(tooltip: 'Delete', icon: const Icon(Icons.delete_outline), onPressed: _delete),
           ]),
@@ -576,7 +658,9 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
             Container(
               width: double.infinity,
               padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(color: AppColors.of(context).surface, borderRadius: BorderRadius.circular(16),
+              decoration: BoxDecoration(
+                  color: AppColors.of(context).surface,
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(color: AppColors.of(context).line)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (c.channel.usesEmail && (c.subject ?? '').isNotEmpty)
@@ -593,7 +677,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
                 child: TextButton.icon(
                   onPressed: () => context.go('/campaigns/${c.sourceCampaignId}'),
                   icon: const Icon(Icons.history),
-                  label: Text(c.scheduleId != null ? 'Scheduled run · open the original' : 'Resent · open the original'),
+                  label:
+                      Text(c.scheduleId != null ? 'Scheduled run · open the original' : 'Resent · open the original'),
                 ),
               ),
             if (c.scheduleId == null) _ScheduleSection(campaign: c),
@@ -621,8 +706,12 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           note = caps.isLoading ? null : 'Messaging is unavailable on this device.';
         } else if (hasPending) {
           final textsPending = list.any((r) => r.status == RecipientStatus.pending && !r.isEmail);
-          final handoff = textsPending && !cap.canSendDirectly && cap.usesComposerHandoff; // iOS, or Android fallback
-          final canTry = cap.canSendDirectly || cap.usesComposerHandoff || !textsPending;
+          // From the Contacts++ number the server sends: no SIM or Messages app needed.
+          final viaNumber = c.subscriptionId == null &&
+              numberIdOf(c.simChoice ?? ref.watch(sendSettingsProvider).valueOrNull?.simChoice) != null;
+          final handoff =
+              textsPending && !viaNumber && !cap.canSendDirectly && cap.usesComposerHandoff; // iOS, or Android fallback
+          final canTry = viaNumber || cap.canSendDirectly || cap.usesComposerHandoff || !textsPending;
           if (!canTry || (handoff && cap.platform == SmsPlatform.android)) {
             note = cap.messageForUser ?? 'Sending is not available on this device.';
           }
@@ -633,7 +722,9 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
             icon: const Icon(Icons.send),
             label: Text(handoff
                 ? 'Open next message (${done + 1} of ${texts.length})'
-                : c.status == CampaignStatus.paused ? 'Resume' : 'Send'),
+                : c.status == CampaignStatus.paused
+                    ? 'Resume'
+                    : 'Send'),
           ));
           if (cap.platform == SmsPlatform.android &&
               (cap.blocker == DirectSendBlocker.notDefaultApp || cap.blocker == DirectSendBlocker.permissionDenied)) {
@@ -641,7 +732,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           }
         }
         if (c.status != CampaignStatus.ready) {
-          buttons.add(OutlinedButton.icon(onPressed: _cancel, icon: const Icon(Icons.cancel_outlined), label: const Text('Cancel campaign')));
+          buttons.add(OutlinedButton.icon(
+              onPressed: _cancel, icon: const Icon(Icons.cancel_outlined), label: const Text('Cancel campaign')));
         }
       case CampaignStatus.draft:
         buttons.add(FilledButton.icon(
@@ -660,8 +752,12 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           icon: const Icon(Icons.pause),
           label: const Text('Pause'),
         ));
-        buttons.add(OutlinedButton.icon(onPressed: _cancel, icon: const Icon(Icons.cancel_outlined), label: const Text('Cancel campaign')));
-      case CampaignStatus.completed || CampaignStatus.partiallyCompleted || CampaignStatus.failed || CampaignStatus.cancelled:
+        buttons.add(OutlinedButton.icon(
+            onPressed: _cancel, icon: const Icon(Icons.cancel_outlined), label: const Text('Cancel campaign')));
+      case CampaignStatus.completed ||
+            CampaignStatus.partiallyCompleted ||
+            CampaignStatus.failed ||
+            CampaignStatus.cancelled:
         buttons.add(FilledButton.tonalIcon(
           onPressed: _busy ? null : () => _sendAgain(c),
           icon: const Icon(Icons.replay),
@@ -672,7 +768,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
     return Padding(
       padding: const EdgeInsets.all(12),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
-        if (note != null) Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(note, textAlign: TextAlign.center)),
+        if (note != null)
+          Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(note, textAlign: TextAlign.center)),
         Wrap(spacing: 12, runSpacing: 8, alignment: WrapAlignment.center, children: buttons),
       ]),
     );
@@ -736,6 +833,7 @@ class StatusCounts extends StatelessWidget {
           if ((counts[s] ?? 0) > 0) Chip(label: Text('${recipientStatusLabel(s)}: ${counts[s]}')),
       ]);
     }
+
     if (!mixed) return chips(recipients);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       chips(recipients.where((r) => !r.isEmail), prefix: 'SMS'),
@@ -773,7 +871,9 @@ class _RecipientTile extends StatelessWidget {
       subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text([r.address, if (r.sim != null) 'from ${r.sim}'].join(' · ')),
         if (why != null)
-          Text(why, maxLines: 2, overflow: TextOverflow.ellipsis,
+          Text(why,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(color: Theme.of(context).colorScheme.error)),
       ]),
       isThreeLine: why != null,
@@ -839,11 +939,17 @@ class _ScheduleSection extends ConsumerWidget {
             TextButton(onPressed: () => context.push('/campaigns/${campaign.id}/schedule'), child: const Text('Edit')),
             if (s.enabled)
               TextButton(
-                  onPressed: () async { await repo().setEnabled(s.id, false, now: DateTime.now()); refresh(); },
+                  onPressed: () async {
+                    await repo().setEnabled(s.id, false, now: DateTime.now());
+                    refresh();
+                  },
                   child: const Text('Pause'))
             else
               TextButton(
-                  onPressed: () async { await repo().setEnabled(s.id, true, now: DateTime.now()); refresh(); },
+                  onPressed: () async {
+                    await repo().setEnabled(s.id, true, now: DateTime.now());
+                    refresh();
+                  },
                   child: const Text('Resume')),
             TextButton(
               onPressed: () async {
@@ -854,11 +960,17 @@ class _ScheduleSection extends ConsumerWidget {
                     content: const Text('No more runs will be sent. Past runs and their reports are kept.'),
                     actions: [
                       TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-                      FilledButton.icon(onPressed: () => Navigator.pop(ctx, true), icon: const Icon(Icons.remove_circle_outline), label: const Text('Remove')),
+                      FilledButton.icon(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          icon: const Icon(Icons.remove_circle_outline),
+                          label: const Text('Remove')),
                     ],
                   ),
                 );
-                if (ok == true) { await repo().delete(s.id); refresh(); }
+                if (ok == true) {
+                  await repo().delete(s.id);
+                  refresh();
+                }
               },
               child: const Text('Remove'),
             ),

@@ -147,9 +147,12 @@ class ContactsChatService {
 
   /// Sends [body] to [target] as a Contacts++ chat. [clientId] must be the
   /// same on every retry of the same message.
-  Future<({ChatOutcome outcome, String? conversationId, String? error})> send(ChatTarget target, String body, {required String clientId}) async {
+  Future<({ChatOutcome outcome, String? conversationId, String? error})> send(ChatTarget target, String body,
+      {required String clientId}) async {
     final token = await _auth.accessToken();
-    if (token == null) return (outcome: ChatOutcome.refused, conversationId: null, error: 'Not signed in to Contacts++.');
+    if (token == null) {
+      return (outcome: ChatOutcome.refused, conversationId: null, error: 'Not signed in to Contacts++.');
+    }
     String? conversation;
     try {
       conversation = _conversations[target.userId] ??= '${((await _auth.api.post('/conversations', {
@@ -196,7 +199,8 @@ class ContactsChatService {
       if (changedSince != null) 'changed_since': changedSince,
       if (before != null) 'before': before,
     }).query;
-    final data = (await _auth.api.get('/conversations/$conversationId/messages${query.isEmpty ? '' : '?$query'}', token: token))['data'] as Map;
+    final data = (await _auth.api
+        .get('/conversations/$conversationId/messages${query.isEmpty ? '' : '?$query'}', token: token))['data'] as Map;
     return (
       messages: [for (final m in (data['messages'] as List).cast<Map>()) ChatMessage.fromJson(m)],
       cursor: data['sync_cursor'] as String?,
@@ -218,8 +222,9 @@ class ContactsChatService {
   Future<ChatMessage> sendInConversation(String conversationId, String body, {required String clientId}) async {
     final token = await _auth.accessToken();
     if (token == null) throw const ContactsPlusException('Sign in to Contacts++ to chat.', statusCode: 401);
-    final data = (await _auth.api
-        .post('/conversations/$conversationId/messages', {'client_id': clientId, 'type': 'text', 'body': body}, token: token))['data'] as Map;
+    final data = (await _auth.api.post(
+        '/conversations/$conversationId/messages', {'client_id': clientId, 'type': 'text', 'body': body},
+        token: token))['data'] as Map;
     return ChatMessage.fromJson(data['message'] as Map);
   }
 

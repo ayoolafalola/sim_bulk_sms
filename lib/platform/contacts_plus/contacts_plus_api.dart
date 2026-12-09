@@ -39,11 +39,14 @@ class ContactsPlusApi {
 
   Future<Map<String, dynamic>> get(String path, {String? token}) => _send('GET', path, token: token);
 
-  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {String? token}) => _send('POST', path, token: token, body: body);
+  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {String? token}) =>
+      _send('POST', path, token: token, body: body);
 
-  Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body, {String? token}) => _send('PUT', path, token: token, body: body);
+  Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body, {String? token}) =>
+      _send('PUT', path, token: token, body: body);
 
-  Future<Map<String, dynamic>> delete(String path, {String? token, Map<String, dynamic>? body}) => _send('DELETE', path, token: token, body: body);
+  Future<Map<String, dynamic>> delete(String path, {String? token, Map<String, dynamic>? body}) =>
+      _send('DELETE', path, token: token, body: body);
 
   Future<Map<String, dynamic>> _send(String method, String path, {String? token, Map<String, dynamic>? body}) async {
     final uri = Uri.parse('$_baseUrl$path');
@@ -80,7 +83,8 @@ class ContactsPlusApi {
     try {
       decoded = jsonDecode(response.body) as Map<String, dynamic>;
     } catch (_) {
-      throw ContactsPlusException('Contacts++ sent an answer Messages++ couldn’t read.', statusCode: response.statusCode);
+      throw ContactsPlusException('Contacts++ sent an answer Messages++ couldn’t read.',
+          statusCode: response.statusCode);
     }
     if (response.statusCode >= 200 && response.statusCode < 300) return decoded;
     var message = 'Something went wrong. Please try again.';

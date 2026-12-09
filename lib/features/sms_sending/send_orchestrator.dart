@@ -9,6 +9,7 @@ import '../../domain/models/pro.dart';
 import '../../domain/models/send_settings.dart';
 import '../../domain/services/email_body.dart';
 import '../../platform/contacts_plus/contacts_chat_service.dart';
+import '../../platform/contacts_plus/contacts_number_service.dart';
 import '../../platform/email/email_sender.dart';
 import '../../domain/services/send_limits.dart';
 import '../../domain/models/statuses.dart';
@@ -66,6 +67,20 @@ class ContactsChatSender implements ChatSender {
       service.send(target, body, clientId: clientId);
 }
 
+/// Texts from the member's Contacts++ number (see [SendOrchestrator.numbers]).
+abstract interface class NumberSender {
+  Future<({NumberSendOutcome outcome, String? error, String? errorCode})> send(String numberId, String to, String body);
+}
+
+class ContactsNumberSender implements NumberSender {
+  ContactsNumberSender(this.service);
+  final ContactsNumberService service;
+  @override
+  Future<({NumberSendOutcome outcome, String? error, String? errorCode})> send(
+          String numberId, String to, String body) =>
+      service.send(numberId, to, body);
+}
+
 class SendBlockedException implements Exception {
   SendBlockedException(this.blocker, [this.message]);
   final DirectSendBlocker blocker;
@@ -88,7 +103,9 @@ class SendOrchestrator {
     this.emailSender,
     this.chats,
     this.chatFirstEnabled,
+    this.numbers,
     this.interval = const Duration(milliseconds: 1500),
+    this.numberInterval = const Duration(milliseconds: 2100),
     this.emailInterval = const Duration(milliseconds: 500),
     Future<void> Function(Duration)? sleep,
   }) : _sleep = sleep ?? ((d) => Future<void>.delayed(d));
@@ -100,6 +117,8 @@ class SendOrchestrator {
   /// Send delay and hourly/daily limits. Without it: [interval] and no limits.
   final SettingsRepository? settings;
   final Duration interval; // throttle between Android sends; avoids carrier burst limits
+  /// Between texts from the Contacts++ number (the server takes 30 a minute).
+  final Duration numberInterval;
   final Duration emailInterval;
 
   /// Builds the email sender from the current email settings (null when email is off).
@@ -111,6 +130,10 @@ class SendOrchestrator {
 
   /// Settings › "Chat with Contacts++ members first". Null: on.
   final Future<bool> Function()? chatFirstEnabled;
+
+  /// Texts from the member's Contacts++ number, when a campaign or Send
+  /// settings chose it ("number:<id>"). Null: SIMs only.
+  final NumberSender? numbers;
 
   StreamSubscription<SmsEvent>? _sub;
   Future<void> _chain = Future<void>.value();
@@ -176,7 +199,12 @@ class SendOrchestrator {
     // on the web or in Send settings (one SIM, or every SIM); else the
     // phone's default.
     var sims = <int?>[subscriptionId ?? campaign.subscriptionId];
-    if (doSms) {
+    // From the Contacts++ number: the server sends, on any phone, no SIM.
+    final numberId = subscriptionId == null && campaign.subscriptionId == null
+        ? numberIdOf(campaign.simChoice ?? cfg?.simChoice)
+        : null;
+    final viaNumber = doSms && numberId != null && numbers != null;
+    if (doSms && !viaNumber) {
       final caps = await sms.getCapabilities();
       if (caps.platform != SmsPlatform.android) throw StateError('Texts can\'t be sent automatically on this phone.');
       if (!caps.canSendDirectly) throw SendBlockedException(caps.blocker, caps.messageForUser);
@@ -215,7 +243,12 @@ class SendOrchestrator {
         }
         final r = await attempts.nextPending(campaignId, channel: doSms ? null : MessageChannel.email);
         if (r == null) break;
-        hit = r.isEmail ? await _emailLimitHit(emailCfg, pro) : await _limitHit(cfg);
+        // The SIM limits protect the SIM: the server limits the number's texts.
+        hit = r.isEmail
+            ? await _emailLimitHit(emailCfg, pro)
+            : viaNumber
+                ? null
+                : await _limitHit(cfg);
         if (hit != null) {
           await campaigns.pauseForLimit(campaignId, hit.kind, hit.resumeAt, email: hit.email);
           stoppedElsewhere = true; // status set: don't overwrite it below
@@ -237,13 +270,15 @@ class SendOrchestrator {
         }
         final body = withSignature(r.renderedMessage, signature);
         await attempts.setSentBody(attemptId, body);
+        if (viaNumber) {
+          halted = !await _sendFromNumber(numberId, r, attemptId, body);
+          if (halted) break;
+          if (!_stop) await _sleep(numberInterval);
+          continue;
+        }
         final sim = sims[turn++ % sims.length];
         final res = await sms.sendMessage(SmsSendRequest(
-            campaignRecipientId: r.id,
-            attemptId: attemptId,
-            phoneE164: r.phone,
-            body: body,
-            subscriptionId: sim));
+            campaignRecipientId: r.id, attemptId: attemptId, phoneE164: r.phone, body: body, subscriptionId: sim));
         if (res.storedMessageId != null) await attempts.linkStoredMessage(attemptId, res.storedMessageId!);
         if (res.sim != null) await attempts.setSim(attemptId, res.sim!);
         if (res.status == RecipientStatus.failed) {
@@ -276,6 +311,27 @@ class SendOrchestrator {
       _active = false;
     }
     return hit;
+  }
+
+  /// Sends one text from the Contacts++ number and records the outcome.
+  /// Returns false when sending should stop: out of credit, today's limit,
+  /// signed out, or no answer (it may have gone; never sent twice).
+  Future<bool> _sendFromNumber(String numberId, CampaignRecipient r, int attemptId, String body) async {
+    await attempts.setSim(attemptId, 'Contacts++ number');
+    final res = await numbers!.send(numberId, r.phone, body);
+    switch (res.outcome) {
+      case NumberSendOutcome.sent:
+        await attempts.applyResult(attemptId, RecipientStatus.sent);
+        return true;
+      case NumberSendOutcome.refused:
+        await attempts.applyResult(attemptId, RecipientStatus.failed,
+            errorCode: res.errorCode, errorMessage: res.error);
+        return !const {'no_credit', 'daily_limit', 'signed_out', 'not_allowed'}.contains(res.errorCode);
+      case NumberSendOutcome.uncertain:
+        await attempts.applyResult(attemptId, RecipientStatus.unknown,
+            errorCode: res.errorCode, errorMessage: res.error);
+        return false;
+    }
   }
 
   /// Sends one email row and records the outcome. Returns false when sending

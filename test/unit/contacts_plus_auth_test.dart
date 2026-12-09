@@ -24,7 +24,8 @@ void main() {
         ),
       );
 
-  http.Response json(int status, Object body) => http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
+  http.Response json(int status, Object body) =>
+      http.Response(jsonEncode(body), status, headers: {'content-type': 'application/json'});
 
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
@@ -57,7 +58,8 @@ void main() {
           },
         });
 
-    final account = await a.completeSignIn(Uri.parse('messagesplus://auth/callback?code=${'c' * 64}&state=$state'), platform: 'ios');
+    final account = await a.completeSignIn(Uri.parse('messagesplus://auth/callback?code=${'c' * 64}&state=$state'),
+        platform: 'ios');
 
     expect(account.displayName, 'Ada');
     expect(await a.accessToken(), 'access-1');
@@ -92,7 +94,8 @@ void main() {
   });
 
   test('the verified sign-in link and the older app link are callbacks; lookalikes are not', () {
-    expect(ContactsPlusAuth.isCallback(Uri.parse('https://contacts.comeriver.com/messages/auth/callback?code=a')), isTrue);
+    expect(
+        ContactsPlusAuth.isCallback(Uri.parse('https://contacts.comeriver.com/messages/auth/callback?code=a')), isTrue);
     expect(ContactsPlusAuth.isCallback(Uri.parse('messagesplus://auth/callback?code=a')), isTrue);
     for (final link in [
       'https://contacts.comeriver.com.evil.example/messages/auth/callback?code=a',
@@ -130,7 +133,8 @@ void main() {
 
     expect(result['data'], {'ok': true});
     expect(await a.accessToken(), 'new');
-    expect(requests.map((r) => r.url.path), ['/api/v1/connected-app/me', '/api/v1/auth/refresh', '/api/v1/connected-app/me']);
+    expect(requests.map((r) => r.url.path),
+        ['/api/v1/connected-app/me', '/api/v1/auth/refresh', '/api/v1/connected-app/me']);
   });
 
   test('a refused refresh signs out on the phone; being offline does not', () async {
@@ -140,7 +144,8 @@ void main() {
       'cpp_account': jsonEncode({'id': 'u-1', 'display_name': 'Ada'}),
     });
     final offline = ContactsPlusAuth(
-      api: ContactsPlusApi(baseUrl: 'https://api.test/api/v1', client: MockClient((_) => throw Exception('no network'))),
+      api:
+          ContactsPlusApi(baseUrl: 'https://api.test/api/v1', client: MockClient((_) => throw Exception('no network'))),
     );
     expect(await offline.refresh('old'), isNull);
     expect(await offline.account(), isNotNull);
@@ -163,7 +168,46 @@ void main() {
         });
     await expectLater(
       auth().api.get('/x', token: 't'),
-      throwsA(isA<ContactsPlusException>().having((e) => e.code, 'code', 'insufficient_scope').having((e) => e.statusCode, 'status', 403)),
+      throwsA(isA<ContactsPlusException>()
+          .having((e) => e.code, 'code', 'insufficient_scope')
+          .having((e) => e.statusCode, 'status', 403)),
     );
+  });
+
+  test('texting from the Contacts++ number is asked for separately, and replaces the session', () async {
+    final a = auth();
+    Future<void> signIn({required bool numberTexts, required String token}) async {
+      final start = await a.beginSignIn(numberTexts: numberTexts);
+      final asked = start.queryParameters['scopes']!.split(' ');
+      expect(asked.contains('number_texts.send'), numberTexts);
+      reply = (r) => r.url.path.endsWith('/auth/logout')
+          ? json(200, {'data': {}})
+          : json(200, {
+              'data': {
+                'user': {'id': 'u-1', 'display_name': 'Ada'},
+                'tokens': {'access_token': token, 'refresh_token': 'r-$token'},
+                'scopes': asked,
+              },
+            });
+      await a.completeSignIn(
+          Uri.parse('messagesplus://auth/callback?code=${'c' * 64}&state=${start.queryParameters['state']}'),
+          platform: 'ios');
+    }
+
+    await signIn(numberTexts: false, token: 'first');
+    expect(await a.canTextFromNumber(), isFalse);
+    expect(a.lastSignInAddedNumberTexts, isFalse);
+
+    await signIn(numberTexts: true, token: 'second');
+    expect(await a.canTextFromNumber(), isTrue);
+    expect(a.lastSignInAddedNumberTexts, isTrue);
+    expect(await a.accessToken(), 'second');
+    await Future<void>.delayed(Duration.zero);
+    final logout = requests.where((r) => r.url.path.endsWith('/auth/logout')).single;
+    expect(logout.headers['Authorization'] ?? logout.headers['authorization'], 'Bearer first',
+        reason: 'the old session ends, so the web lists this phone once');
+
+    await a.clearSession();
+    expect(await a.canTextFromNumber(), isNull);
   });
 }

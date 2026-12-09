@@ -38,6 +38,18 @@ class AccountController extends AsyncNotifier<ContactsPlusAccount?> {
     }
   }
 
+  /// Asks Contacts++ to let Messages++ text from the member's Contacts++
+  /// number (a separate permission: it spends call credit). Returns through
+  /// the same sign-in callback, with a session that has it. Returns the
+  /// address it opened (the website can approve it too).
+  Future<Uri> allowNumberTexts() async {
+    final uri = await _auth.beginSignIn(numberTexts: true);
+    if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+      throw const ContactsPlusException('Contacts++ couldn’t be opened. Check your connection and try again.');
+    }
+    return uri;
+  }
+
   /// Finishes sign-in from `messagesplus://auth/callback?...`.
   Future<ContactsPlusAccount> completeSignIn(Uri callback) async {
     final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';

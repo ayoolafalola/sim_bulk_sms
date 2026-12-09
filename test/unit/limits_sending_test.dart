@@ -18,20 +18,29 @@ import 'package:sim_bulk_sms/features/campaigns/campaign_composer.dart';
 import 'package:sim_bulk_sms/features/scheduling/next_wake.dart';
 import 'package:sim_bulk_sms/features/scheduling/schedule_runner.dart';
 import 'package:sim_bulk_sms/features/sms_sending/send_orchestrator.dart';
+import 'package:sim_bulk_sms/platform/contacts_plus/contacts_number_service.dart';
 import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-const androidOk = SmsCapabilities(platform: SmsPlatform.android, canSendDirectly: true,
-    usesComposerHandoff: false, canSelectSim: false, blocker: DirectSendBlocker.none);
+const androidOk = SmsCapabilities(
+    platform: SmsPlatform.android,
+    canSendDirectly: true,
+    usesComposerHandoff: false,
+    canSelectSim: false,
+    blocker: DirectSendBlocker.none);
 
 class FakeSms implements SmsCapabilityService {
   final controller = StreamController<SmsEvent>.broadcast();
   final sentTo = <String>[];
   final bodies = <String>[];
-  @override Future<SmsCapabilities> getCapabilities() async => androidOk;
-  @override Future<bool> requestRequiredPermissions() async => true;
-  @override Future<List<SimSubscription>> getAvailableSubscriptions() async => const [];
-  @override Stream<SmsEvent> get events => controller.stream;
+  @override
+  Future<SmsCapabilities> getCapabilities() async => androidOk;
+  @override
+  Future<bool> requestRequiredPermissions() async => true;
+  @override
+  Future<List<SimSubscription>> getAvailableSubscriptions() async => const [];
+  @override
+  Stream<SmsEvent> get events => controller.stream;
   @override
   Future<SmsOperationResult> sendMessage(SmsSendRequest r) async {
     sentTo.add(r.phoneE164);
@@ -46,8 +55,12 @@ class FakeDualSim extends FakeSms {
   final simsUsed = <int?>[];
   final gone = <int>{};
   @override
-  Future<SmsCapabilities> getCapabilities() async => const SmsCapabilities(platform: SmsPlatform.android,
-      canSendDirectly: true, usesComposerHandoff: false, canSelectSim: true, blocker: DirectSendBlocker.none);
+  Future<SmsCapabilities> getCapabilities() async => const SmsCapabilities(
+      platform: SmsPlatform.android,
+      canSendDirectly: true,
+      usesComposerHandoff: false,
+      canSelectSim: true,
+      blocker: DirectSendBlocker.none);
   @override
   Future<List<SimSubscription>> getAvailableSubscriptions() async =>
       const [SimSubscription(id: 1, slotIndex: 0), SimSubscription(id: 2, slotIndex: 1)];
@@ -61,18 +74,53 @@ class FakeDualSim extends FakeSms {
   }
 }
 
+/// Texts from a Contacts++ number; [refuseAfter] texts, it says the credit ran out.
+class FakeNumbers implements NumberSender {
+  FakeNumbers({this.refuseAfter});
+  final int? refuseAfter;
+  final sent = <(String, String)>[];
+  @override
+  Future<({NumberSendOutcome outcome, String? error, String? errorCode})> send(
+      String numberId, String to, String body) async {
+    if (refuseAfter != null && sent.length >= refuseAfter!) {
+      return (outcome: NumberSendOutcome.refused, error: 'Add call credit to send texts.', errorCode: 'no_credit');
+    }
+    sent.add((numberId, to));
+    return (outcome: NumberSendOutcome.sent, error: null, errorCode: null);
+  }
+}
+
+/// A phone that can't send texts by itself (an iPhone).
+class FakeIphone extends FakeSms {
+  @override
+  Future<SmsCapabilities> getCapabilities() async => const SmsCapabilities(
+      platform: SmsPlatform.ios,
+      canSendDirectly: false,
+      usesComposerHandoff: true,
+      canSelectSim: false,
+      blocker: DirectSendBlocker.none);
+}
+
 class FakeHost implements BackgroundHost {
   final queue = <BackgroundJobRequest>[];
   final results = <String>[];
   final wakes = <DateTime?>[];
-  @override Future<BackgroundJobRequest?> takeJob() async => queue.isEmpty ? null : queue.removeAt(0);
+  @override
+  Future<BackgroundJobRequest?> takeJob() async => queue.isEmpty ? null : queue.removeAt(0);
   @override
   Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId}) async {}
   @override
   Future<void> notifyResult(String title, String text, {int? resumeCampaignId}) async => results.add('$title — $text');
-  @override set onPause(Future<void> Function(int campaignId)? handler) {}
-  @override Future<bool> scheduleWake(DateTime? at) async { wakes.add(at); return true; }
-  @override Future<bool> finish() async => true;
+  @override
+  set onPause(Future<void> Function(int campaignId)? handler) {}
+  @override
+  Future<bool> scheduleWake(DateTime? at) async {
+    wakes.add(at);
+    return true;
+  }
+
+  @override
+  Future<bool> finish() async => true;
 }
 
 void main() {
@@ -225,11 +273,17 @@ void main() {
     expect(await nextWakeUp(schedules, campaigns), isNotNull);
 
     final host = FakeHost()..queue.add(const BackgroundJobRequest.check());
-    final composer = CampaignComposer(contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns);
+    final composer =
+        CampaignComposer(contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns);
     await BackgroundJob(
-      host: host, sms: sms, orchestrator: orchestrator(), campaigns: campaigns, schedules: schedules,
+      host: host,
+      sms: sms,
+      orchestrator: orchestrator(),
+      campaigns: campaigns,
+      schedules: schedules,
       runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
-      sleep: (_) async {}, waitForCallbacks: Duration.zero,
+      sleep: (_) async {},
+      waitForCallbacks: Duration.zero,
     ).run();
     expect(sms.sentTo, hasLength(2));
     expect((await campaigns.get(id))!.status, CampaignStatus.completed);
@@ -241,13 +295,75 @@ void main() {
     final id = await campaign(3);
     final host = FakeHost()..queue.add(BackgroundJobRequest.send(id));
     final schedules = ScheduleRepository(db);
-    final composer = CampaignComposer(contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns);
+    final composer =
+        CampaignComposer(contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns);
     await BackgroundJob(
-      host: host, sms: sms, orchestrator: orchestrator(), campaigns: campaigns, schedules: schedules,
+      host: host,
+      sms: sms,
+      orchestrator: orchestrator(),
+      campaigns: campaigns,
+      schedules: schedules,
       runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
-      sleep: (_) async {}, waitForCallbacks: Duration.zero,
+      sleep: (_) async {},
+      waitForCallbacks: Duration.zero,
     ).run();
     expect(host.results.single, startsWith('Big paused — Hourly limit reached. Resumes automatically at '));
     expect(host.wakes.last, (await campaigns.get(id))!.resumeAt);
+  });
+
+  test('the Contacts++ number chosen in Send settings sends every text, on any phone, without the SIM', () async {
+    sms = FakeIphone();
+    final numbers = FakeNumbers();
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 1, dailyLimit: 0).withSims(number: 'n1'));
+    expect((await settings.load()).simChoice, 'number:n1');
+    final id = await campaign(3);
+    final o = SendOrchestrator(
+        sms: sms,
+        attempts: attempts,
+        campaigns: campaigns,
+        settings: settings,
+        numbers: numbers,
+        sleep: (d) async => sleeps.add(d))
+      ..start();
+    expect(await o.runAndroid(id), isNull, reason: "the SIM's hourly limit is for the SIM");
+    expect(numbers.sent, [('n1', '+1001'), ('n1', '+1002'), ('n1', '+1003')]);
+    expect(sms.sentTo, isEmpty);
+    expect((await campaigns.get(id))!.status, CampaignStatus.completed);
+  });
+
+  test('out of call credit, sending from the number pauses instead of failing the rest', () async {
+    final numbers = FakeNumbers(refuseAfter: 1);
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(number: 'n1'));
+    final id = await campaign(3);
+    await SendOrchestrator(
+            sms: sms,
+            attempts: attempts,
+            campaigns: campaigns,
+            settings: settings,
+            numbers: numbers,
+            sleep: (d) async {})
+        .runAndroid(id);
+    expect(numbers.sent, hasLength(1));
+    final c = await campaigns.get(id);
+    expect(c!.status, CampaignStatus.paused);
+    final statuses = (await campaigns.recipients(id)).map((r) => r.status).toList();
+    expect(statuses, [RecipientStatus.sent, RecipientStatus.failed, RecipientStatus.pending]);
+  });
+
+  test("a SIM chosen on the web wins over the number in Send settings", () async {
+    final numbers = FakeNumbers();
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(number: 'n1'));
+    final id = await campaign(1);
+    await campaigns.setSimChoice(id, 'all');
+    await SendOrchestrator(
+            sms: sms,
+            attempts: attempts,
+            campaigns: campaigns,
+            settings: settings,
+            numbers: numbers,
+            sleep: (d) async {})
+        .runAndroid(id);
+    expect(numbers.sent, isEmpty);
+    expect(sms.sentTo, ['+1001']);
   });
 }
