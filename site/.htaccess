@@ -2,6 +2,12 @@
 Options -Indexes
 DirectoryIndex index.html
 RewriteEngine On
+ErrorDocument 404 /404.html
+
+# One address: https://messages.comeriver.com (no plain http).
+RewriteCond %{HTTPS} !=on
+RewriteCond %{HTTP:X-Forwarded-Proto} !=https
+RewriteRule ^ https://messages.comeriver.com%{REQUEST_URI} [R=301,L]
 
 # Real files are served as they are.
 RewriteCond %{REQUEST_FILENAME} -f
@@ -19,7 +25,11 @@ RewriteRule ^app(/.*)?$ /app/index.html [L]
   <FilesMatch "\.(html|js|css)$">
     Header set Cache-Control "no-cache"
   </FilesMatch>
-  <FilesMatch "\.(png|svg|ico)$">
+  <FilesMatch "\.(png|jpg|jpeg|webp|svg|ico)$">
     Header set Cache-Control "public, max-age=604800"
   </FilesMatch>
+</IfModule>
+
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css application/javascript text/javascript application/json image/svg+xml text/xml application/xml text/plain
 </IfModule>

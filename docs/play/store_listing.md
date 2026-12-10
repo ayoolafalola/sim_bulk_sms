@@ -5,8 +5,8 @@ plain text, so headings are in capitals and bullets are "•".
 
 | Field | Value |
 | --- | --- |
-| App name (23/30) | `Messages++ by Comeriver` |
-| Short description (70/80) | `Your texts, plus personalised messages to your groups by SMS or email.` |
+| App name (28/30) | `Messages++: Bulk SMS & Texts` (was `Messages++ by Comeriver`; the words people search for, like the App Store name) |
+| Short description (79/80) | `Bulk SMS & group texts from your own SIM, plus email & chats, now or scheduled.` |
 | App icon (512×512) | `assets/icon/play_store_512.png` |
 | Feature graphic (1024×500) | `assets/icon/play_feature_graphic.png` (source: `assets/icon/src/feature_graphic.svg`) |
 | Category | Communication |

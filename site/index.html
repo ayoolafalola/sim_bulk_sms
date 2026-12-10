@@ -3,15 +3,125 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Messages++ by Comeriver</title>
-<meta name="description" content="Messages++ is your messaging app with a superpower: send personalised messages to whole groups of your contacts, by text from your own SIM or by email, now or on a schedule.">
+<title>Messages++ – Bulk SMS &amp; Group Texts From Your Own SIM</title>
+<meta name="description" content="Send personalised bulk SMS and group texts from your own number, plus email, now or on a schedule. Free Android app for churches, schools, shops and teams.">
+<link rel="canonical" href="https://messages.comeriver.com/">
 <meta name="theme-color" content="#1B6B5A">
-<link rel="icon" type="image/png" href="assets/favicon.png">
-<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-<meta property="og:title" content="Messages++ by Comeriver">
-<meta property="og:description" content="Your texts, plus personalised messages to your groups by SMS or email.">
-<meta property="og:image" content="https://messages.comeriver.com/assets/messages-plus-plus-icon.png">
+<link rel="icon" type="image/png" href="/assets/favicon.png">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Messages++ by Comeriver">
+<meta property="og:title" content="Messages++: bulk SMS and group texts from your own SIM">
+<meta property="og:description" content="Personalised messages to whole groups of your contacts, by text or email, now or on a schedule. Free on Android.">
+<meta property="og:image" content="https://messages.comeriver.com/assets/og-image.jpg">
+<meta property="og:image:width" content="1024">
+<meta property="og:image:height" content="500">
+<meta property="og:image:alt" content="Messages++: your texts, plus messages to everyone who matters">
 <meta property="og:url" content="https://messages.comeriver.com/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="google-play-app" content="app-id=com.comeriver.messages">
+<script type="application/ld+json">
+[
+ {
+  "@context": "https://schema.org",
+  "@type": "MobileApplication",
+  "name": "Messages++",
+  "alternateName": "Messages++ by Comeriver",
+  "operatingSystem": "Android",
+  "applicationCategory": "CommunicationApplication",
+  "description": "Bulk SMS and group texting from your own SIM: personalised messages to your contact groups by text or email, now or on a schedule.",
+  "url": "https://messages.comeriver.com/",
+  "image": "https://messages.comeriver.com/assets/messages-plus-plus-icon.png",
+  "screenshot": [
+   "https://messages.comeriver.com/assets/screens/screen_1.jpg",
+   "https://messages.comeriver.com/assets/screens/screen_3.jpg",
+   "https://messages.comeriver.com/assets/screens/screen_4.jpg",
+   "https://messages.comeriver.com/assets/screens/screen_6.jpg"
+  ],
+  "installUrl": "https://play.google.com/store/apps/details?id=com.comeriver.messages",
+  "offers": {
+   "@type": "Offer",
+   "price": "0",
+   "priceCurrency": "USD"
+  },
+  "publisher": {
+   "@type": "Organization",
+   "name": "Comeriver Limited",
+   "url": "https://comeriver.com"
+  }
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+   {
+    "@type": "Question",
+    "name": "Is Messages++ free?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Yes. Every feature works on the free app, with a few limits and a short signature on campaign messages. Comeriver Pro, a monthly or yearly subscription, removes them."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Who pays for the texts?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Texts from your own SIM are charged by your carrier like any SMS you send; we charge nothing per message. If you have a Contacts++ number, you can text from it instead, paid from your Contacts++ call credit, and you see the cost before anything is sent."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Why should I make it my default messaging app?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Android only lets the default messaging app send texts automatically. As the default, Messages++ shows all your conversations and sends campaigns by itself. You can switch back any time; your texts stay on the phone."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "What if I don't make it the default?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Campaigns open your usual Messages app with everything filled in, so you tap Send. If everyone gets the same text, you can send to up to 20 people at once. Emails still go by themselves."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Does it work on iPhone?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "An iPhone version is coming to the App Store. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Do I need an account?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "No. Without an account everything stays on your phone. A free Contacts++ account adds free chats with Contacts++ members, backup to a new phone, and writing messages on your computer at messages.comeriver.com."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Can I message people who haven't agreed to it?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Please don't. Only message people who want to hear from you and follow your country's rules on marketing messages. Mark people as opted out and the app leaves them out of every campaign."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Does it send picture messages?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Not yet. Messages++ handles text messages; picture and group messages (MMS) are on the way."
+    }
+   }
+  ]
+ }
+]
+</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -31,6 +141,7 @@
   }
   * { box-sizing: border-box; }
   html { scroll-behavior: smooth; }
+  section[id] { scroll-margin-top: 72px; }
   body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.6 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
   a { color: var(--brand); }
   .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
@@ -49,6 +160,8 @@
   .brand small { font-weight: 500; color: var(--muted); font-size: .85rem; }
   nav.links { display: flex; gap: 24px; align-items: center; }
   nav.links a { color: var(--fg); text-decoration: none; font-weight: 600; font-size: .95rem; }
+  nav.links a { white-space: nowrap; }
+  @media (max-width: 1080px) { nav.links { gap: 16px; } nav.links a[href="#how"], nav.links a[href="#pricing"] { display: none; } }
   nav.links a:hover { color: var(--brand); }
   nav.links a.cta { background: var(--brand-strong); color: #fff; padding: 9px 16px; border-radius: 999px; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) nav.links a.cta { background: var(--brand); color: #0b1f1a; } }
@@ -96,6 +209,11 @@
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 24px; }
   .card .ic { width: 44px; height: 44px; border-radius: 12px; background: var(--brand-soft); color: var(--brand-strong); display: grid; place-items: center; margin-bottom: 14px; }
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .card .ic { color: var(--brand); } }
+  .shot-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; }
+  @media (max-width: 900px) { .shot-row { grid-template-columns: repeat(4, 70%); overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 8px; } .shot-row figure { scroll-snap-align: start; } }
+  .shot-row figure { margin: 0; }
+  .shot-row img { width: 100%; height: auto; border-radius: 18px; box-shadow: var(--shadow); display: block; }
+  .shot-row figcaption { margin-top: 10px; font-size: .9rem; font-weight: 600; color: var(--muted); text-align: center; }
   .card .ic svg { width: 22px; height: 22px; }
   .card h3 { font-size: 1.1rem; font-weight: 700; margin-bottom: 6px; }
   .card p { margin: 0; color: var(--muted); font-size: .95rem; }
@@ -245,6 +363,27 @@
           <h3>Sends safely</h3><p>Pauses between texts and hourly and daily limits keep your SIM in good standing. Opted-out people are always left out.</p></div>
         <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/></g></svg></div>
           <h3>Your phone's contacts, in sync</h3><p>Numbers, emails, birthdays and companies come straight from your phone and stay up to date. Long-press to group them.</p></div>
+        <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 6h11v8H7l-4 3z"/><path d="M14 10h7v8l-4-3h-3"/></g></svg></div>
+          <h3>Free chats with Contacts++</h3><p>People on Contacts++ who accept your messages get a free chat instead of a text, and their replies come back here. Optional, with a free account.</p></div>
+        <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></g></svg></div>
+          <h3>Write on your computer</h3><p>Plan campaigns and manage people at messages.comeriver.com; your phone sends the texts from your own number.</p></div>
+        <div class="card"><div class="ic"><svg viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 18a4 4 0 0 1-.5-8 6 6 0 0 1 11.5 2 3.5 3.5 0 0 1 0 6z"/><path d="M12 11v5M10 14l2 2 2-2"/></g></svg></div>
+          <h3>Back up and move phones</h3><p>Keep your contacts, groups, campaigns and texts safe in your Contacts++ account and bring them to a new phone.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section shots" id="screenshots" aria-labelledby="shots-title">
+    <div class="wrap">
+      <div class="section-head">
+        <div class="eyebrow">See it</div>
+        <h2 id="shots-title">A messaging app made for people who message many.</h2>
+      </div>
+      <div class="shot-row">
+        <figure><img src="assets/screens/screen_1.jpg" width="540" height="960" loading="lazy" decoding="async" alt="Messages++ inbox with all your conversations and campaign replies"><figcaption>All your texts, plus so much more</figcaption></figure>
+        <figure><img src="assets/screens/screen_3.jpg" width="540" height="960" loading="lazy" decoding="async" alt="Campaign editor with placeholders, a live preview and an SMS counter"><figcaption>Write once, personalise for all</figcaption></figure>
+        <figure><img src="assets/screens/screen_4.jpg" width="540" height="960" loading="lazy" decoding="async" alt="Campaign report showing sent, delivered and failed for every person"><figcaption>Follow every message, live</figcaption></figure>
+        <figure><img src="assets/screens/screen_6.jpg" width="540" height="960" loading="lazy" decoding="async" alt="Scheduling a campaign once or every week"><figcaption>Send on your schedule</figcaption></figure>
       </div>
     </div>
   </section>
@@ -322,10 +461,11 @@
       </div>
       <div class="faq">
         <details><summary>Is Messages++ free?</summary><p>Yes. Every feature works on the free app, with a few limits and a short signature on campaign messages. Comeriver Pro, a monthly or yearly subscription, removes them.</p></details>
-        <details><summary>Who pays for the texts?</summary><p>Texts go from your own SIM, so your carrier charges them like any SMS you send. We charge nothing per message. The app shows how many SMS parts a campaign uses before you send.</p></details>
+        <details><summary>Who pays for the texts?</summary><p>Texts from your own SIM are charged by your carrier like any SMS you send; we charge nothing per message. The app shows how many SMS parts a campaign uses before you send. If you have a Contacts++ number, you can text from it instead, paid from your Contacts++ call credit, and you see the cost before anything is sent.</p></details>
         <details><summary>Why should I make it my default messaging app?</summary><p>Android only lets the default messaging app send texts automatically. As the default, Messages++ shows all your conversations and sends campaigns by itself. You can switch back any time; your texts stay on the phone.</p></details>
         <details><summary>What if I don't make it the default?</summary><p>Campaigns open your usual Messages app with everything filled in, so you tap Send. If everyone gets the same text, you can send to up to 20 people at once. Emails still go by themselves.</p></details>
-        <details><summary>Does it work on iPhone?</summary><p>An iPhone version is coming to the App Store. On iPhone, Apple requires you to tap Send for each text; emails go by themselves.</p></details>
+        <details><summary>Does it work on iPhone?</summary><p>An iPhone version is coming to the App Store. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves.</p></details>
+        <details><summary>Do I need an account?</summary><p>No. Without an account everything stays on your phone. A free Contacts++ account adds free chats with Contacts++ members, backup to a new phone, and writing messages on your computer at <a href="/app/">messages.comeriver.com</a>.</p></details>
         <details><summary>Can I message people who haven't agreed to it?</summary><p>Please don't. Only message people who want to hear from you and follow your country's rules on marketing messages. Mark people as opted out and the app leaves them out of every campaign.</p></details>
         <details><summary>Does it send picture messages?</summary><p>Not yet. Messages++ handles text messages; picture and group messages (MMS) are on the way.</p></details>
       </div>
