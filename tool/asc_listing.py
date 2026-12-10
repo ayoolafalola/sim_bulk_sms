@@ -32,7 +32,7 @@ NAME = 'Messages++: Bulk SMS & Texts'  # 28/30
 SUBTITLE = 'Group texts from your own SIM'  # 29/30
 PROMO = ('Write once, reach everyone: personal texts from your own number, free chats with Contacts++ '
          'members, and email, now or on a schedule.')
-KEYWORDS = 'mass text,sms blast,broadcast,church,school,campaign,email,schedule,reminder,birthday,contacts,sender'  # 101/100 (name and subtitle already cover bulk SMS, group texts, SIM)
+KEYWORDS = 'mass text,sms blast,broadcast,church,school,campaign,email,schedule,reminder,birthday,contacts'  # 94/100 (name and subtitle already cover bulk SMS, group texts, SIM)
 DESCRIPTION = '''Messages++ lets you send personal messages to whole groups of your contacts, by text from your own number, as free Contacts++ chats, or by email, now or on a schedule.
 
 YOUR CONTACTS, ALREADY HERE
