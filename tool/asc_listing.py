@@ -43,6 +43,7 @@ REACH YOUR PEOPLE
 • Write once and personalise with {first_name}, {company}, {birthday} and more.
 • Preview the exact message each person gets, and how many SMS parts it uses.
 • Texts open in Messages for you to review and tap Send, one person at a time or up to 20 at once.
+• Have a Contacts++ number? Text from it instead, even without a SIM: you see the cost from your Contacts++ call credit and confirm before anything is sent.
 • Emails go out by themselves through your own email service or your Gmail.
 
 CHATS WITH CONTACTS++ MEMBERS
@@ -71,7 +72,7 @@ FREE, OR COMERIVER PRO
 • Free: every feature, with "Sent via messages.comeriver.com" at the end of campaign messages, up to 5 saved campaigns, 1 schedule and 50 emails a day.
 • Comeriver Pro ($2.00 a month, or $21.49 a year): unlimited campaigns and schedules, automatic birthday wishes, your own email limits, and your own signature or none.
 
-Please only message people who have agreed to hear from you. Your carrier's normal SMS charges apply.
+Please only message people who have agreed to hear from you. Your carrier's normal SMS charges apply to texts from your SIM; texts from a Contacts++ number use Contacts++ call credit, bought in the Contacts++ app.
 
 SUBSCRIPTIONS
 Comeriver Pro is an optional auto-renewable subscription: Comeriver Pro Monthly (1 month, US$2.00 a month) or Comeriver Pro Yearly (1 year, US$21.49 a year, about 10% less than paying monthly). Prices in other countries are shown in the app before you buy. Payment is charged to your Apple Account when you confirm the purchase. It renews automatically unless cancelled at least 24 hours before the end of the current period; your account is charged for renewal within 24 hours before that. Manage or cancel it in your App Store account settings.
@@ -83,7 +84,7 @@ Privacy Policy: https://messages.comeriver.com/privacy
 Messages++ is made by Comeriver Limited.'''
 
 REVIEW_NOTES = '''1. PURPOSE
-Messages++ helps people send personal messages to groups of their own contacts: a church choir, a class, customers. On iPhone and iPad every text is sent by the user: each text (or a batch of up to 20) opens in Apple's Messages composer, where the user reviews it and taps Send. The app never sends texts by itself. Emails go through the user's own email service.
+Messages++ helps people send personal messages to groups of their own contacts: a church choir, a class, customers. On iPhone and iPad, texts from the user's own SIM are always sent by the user: each text (or a batch of up to 20) opens in Apple's Messages composer, where the user reviews it and taps Send. The app never sends SIM texts by itself. Optionally (section 4), a signed-in user who has a Contacts++ number can text from that number instead; those texts go through our Contacts++ service only after the user sees the cost and taps Send in a confirmation. Emails go through the user's own email service.
 
 2. TRY IT WITHOUT AN ACCOUNT (no sign-in needed)
 Contacts tab › Groups › New group, add yourself. Campaigns › New campaign › "Text (SMS)", message "Hello {first_name}", choose the group › Save and review › Open next message › tap Send in the composer.
@@ -94,13 +95,16 @@ Contacts++ is our own account service (also on the App Store). Signing in opens 
 Signed in, it adds: chats with Contacts++ members instead of texts (Messages tab › Chats), Backup and sync (Settings), and texts written at messages.comeriver.com that wait in the app for the user to tap Send.
 Account deletion: Settings › Contacts++ account › Delete account.
 
-4. OTHER
+4. TEXTING FROM A CONTACTS++ NUMBER (optional, signed in)
+Contacts++ (our own app, also on the App Store) offers members a second phone number for calls and texts, paid from call credit. Numbers and call credit are sold only inside the Contacts++ app, with Apple In-App Purchase. Messages++ sells nothing for it and links to no web checkout: "Get a Contacts++ number" and "Add in Contacts++" open the Contacts++ app, or its App Store page when it isn't installed. In Messages++ the member chooses the number in Settings › Send settings or in a conversation; every send first shows the cost from their call credit (with a warning for texts abroad) and needs a tap on Send. Without a number on the account, these buttons are all there is to see of this feature.
+
+5. OTHER
 "Connect Gmail" (Settings › Email) uses Google sign-in only to send email from the user's own Gmail (gmail.send scope).
 Comeriver Pro (Settings › Comeriver Pro) is optional; the free app is fully usable.
 Share sheet: share text from Safari to "Messages++"; Siri/Spotlight: "New message in Messages++".
 
-5. EXTERNAL SERVICES
-Contacts++ API (our own, behind Cloudflare), Apple Push Notification service and Firebase Cloud Messaging, the user's chosen email service (Mailgun-compatible or Gmail), Apple In-App Purchase. No AI services. No ads or tracking.'''
+6. EXTERNAL SERVICES
+Contacts++ API (our own, behind Cloudflare; it also carries texts from a Contacts++ number to the phone network), Apple Push Notification service and Firebase Cloud Messaging, the user's chosen email service (Mailgun-compatible or Gmail), Apple In-App Purchase. No AI services. No ads or tracking.'''
 
 
 def contacts_review_phone():

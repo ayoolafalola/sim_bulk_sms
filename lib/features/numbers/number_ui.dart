@@ -1,3 +1,6 @@
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -25,8 +28,13 @@ String countryLabel(String iso) => switch (iso.toUpperCase()) {
       _ => iso.toUpperCase(),
     };
 
-/// Opens Contacts++ (or its website) to get a number or add call credit,
-/// and re-reads the numbers and credit when Messages++ comes back.
+/// Opens Contacts++ to get a number or add call credit, and re-reads the
+/// numbers and credit when Messages++ comes back.
+///
+/// On iPhone and Android this opens the Contacts++ app, which sells them
+/// through the App Store or Google Play; without it, Contacts++'s store page.
+/// The app never links to a web checkout (App Store 3.1.1, Play Payments
+/// policy). The website is used only on the web.
 Future<void> openContactsNumbers(WidgetRef ref, Uri link) async {
   final version = ref.read(numberTextingVersionProvider.notifier);
   late final AppLifecycleListener back;
@@ -34,7 +42,23 @@ Future<void> openContactsNumbers(WidgetRef ref, Uri link) async {
     version.state++;
     back.dispose();
   });
-  if (!await launchUrl(link, mode: LaunchMode.externalApplication)) back.dispose();
+  final opened = kIsWeb || !(Platform.isIOS || Platform.isAndroid)
+      ? await launchUrl(link, mode: LaunchMode.externalApplication)
+      : await _openInContactsApp(link);
+  if (!opened) back.dispose();
+}
+
+Future<bool> _openInContactsApp(Uri link) async {
+  final app = link == ContactsNumberService.addCreditUrl
+      ? ContactsNumberService.addCreditAppUrl
+      : ContactsNumberService.getNumberAppUrl;
+  try {
+    if (await launchUrl(app, mode: LaunchMode.externalNonBrowserApplication)) return true;
+  } catch (_) {
+    // Not installed.
+  }
+  final store = Platform.isIOS ? ContactsNumberService.contactsAppStoreUrl : ContactsNumberService.contactsPlayStoreUrl;
+  return launchUrl(store, mode: LaunchMode.externalApplication);
 }
 
 /// The warning for texts that leave the number's country: dearer, and
@@ -62,7 +86,7 @@ Future<String?> confirmNumberSend(BuildContext context, NumberEstimate e, {int e
       '$skipped ${skipped == 1 ? 'number can’t' : 'numbers can’t'} get texts from this number and won’t be sent.',
     if (!e.withinToday)
       'Your number can send ${e.remainingToday} more texts today. Sending pauses there; resume it tomorrow.',
-    if (!e.enoughCredit) 'Add ${formatCents(short)} of call credit to send them all.',
+    if (!e.enoughCredit) 'Add ${formatCents(short)} of call credit in Contacts++ to send them all.',
   ];
   return showDialog<String>(
     context: context,
@@ -76,7 +100,7 @@ Future<String?> confirmNumberSend(BuildContext context, NumberEstimate e, {int e
       actions: [
         TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
         if (!e.enoughCredit)
-          FilledButton(onPressed: () => Navigator.pop(ctx, 'credit'), child: const Text('Add credit'))
+          FilledButton(onPressed: () => Navigator.pop(ctx, 'credit'), child: const Text('Add in Contacts++'))
         else
           FilledButton(onPressed: e.canSend == 0 ? null : () => Navigator.pop(ctx, 'send'), child: const Text('Send')),
       ],

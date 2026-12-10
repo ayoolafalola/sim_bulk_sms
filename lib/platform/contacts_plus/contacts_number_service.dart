@@ -214,6 +214,17 @@ class ContactsNumberService {
   /// Where to add call credit.
   static final addCreditUrl = Uri.parse('${ContactsPlusConfig.contactsWeb}/app/numbers/credit');
 
+  /// The same places inside the Contacts++ app. On phones, numbers and call
+  /// credit are bought only there (App Store / Google Play billing), never on
+  /// the website from inside Messages++ (App Store 3.1.1, Play Payments policy).
+  static final getNumberAppUrl = Uri.parse('contacts://numbers');
+  static final addCreditAppUrl = Uri.parse('contacts://numbers/credit');
+
+  /// Contacts++ in the store, when it isn't installed.
+  static final contactsAppStoreUrl = Uri.parse('https://apps.apple.com/app/id6830572753');
+  static final contactsPlayStoreUrl =
+      Uri.parse('https://play.google.com/store/apps/details?id=com.comeriver.contacts');
+
   Future<String?> _token() => _auth.accessToken();
 
   /// Null when signed out; [NumberTexting.notAllowed] until Messages++ may

@@ -28,7 +28,7 @@ const setupInfo = <SetupItem, SetupItemInfo>{
       ifMissing: 'The phone may delay or stop background sends.'),
   SetupItem.contacts: SetupItemInfo('Contacts (optional)',
       'Your phone\'s contacts appear in the app, ready to message, and stay in sync. They are read, never changed, '
-          'and nothing is uploaded.'),
+          'and uploaded only if you turn on Backup and sync.'),
 };
 
 /// Store build: no automatic sending, so alarms only time the "campaign is due" reminder.

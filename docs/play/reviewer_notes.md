@@ -1,7 +1,8 @@
 # Notes for the Google Play reviewer (App access › instructions)
 
-No login or account is needed. Messages++ is a messaging app (default SMS handler) that also sends
-personalised messages to groups.
+No login is needed for the core app. Messages++ is a messaging app (default SMS handler) that also sends
+personalised messages to groups. An optional Contacts++ account (our own service) adds chats, backup, the web
+app and texting from a Contacts++ number (step 8).
 
 1. Open the app and follow setup: make it the **default messaging app** (Android asks), then allow
    Notifications, Alarms & reminders, Battery and Contacts.
@@ -18,5 +19,13 @@ personalised messages to groups.
 7. **Comeriver Pro** (Settings › Comeriver Pro) is optional: the free app is fully usable. Pro removes the
    "Sent via messages.comeriver.com" line from campaign messages and lifts the free limits (5 saved campaigns,
    1 schedule, 50 emails a day) and adds automatic birthday wishes. Personal messages never carry the line.
+
+8. **Contacts++ account (optional):** Settings › Contacts++ account › Continue with Contacts++ › country
+   Nigeria (+234), number 8030000000, and the fixed code given in the login details. No SMS is sent. Signed in:
+   Messages › Chats, Settings › Backup and sync, and Settings › Send settings › "Text from your Contacts++
+   number". That number and its call credit are sold only in the Contacts++ app with Google Play Billing:
+   "Get a number" and "Add in Contacts++" open the Contacts++ app (or its Play page). Texts from that number go
+   through our server, not the SIM or the SMS permission, and always show the cost first and need a tap on Send.
+   Account deletion: Settings › Contacts++ account › Delete account, or https://contacts.comeriver.com/delete-account.
 
 Standard SMS charges apply to messages sent from the test device's SIM.

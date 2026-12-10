@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-feature android:name="android.hardware.telephony" android:required="false" />
-    <!-- Restricted by Google Play; direct sending stays off unless built with PLAY_SMS_POLICY_RESOLVED=true -->
+    <!-- Restricted by Google Play: declared as the default SMS handler (docs/play/permission_declarations.md).
+         The STORE_BUILD=true build removes it (src/store/AndroidManifest.xml). -->
     <uses-permission android:name="android.permission.SEND_SMS" />
     <!-- Only to list SIM subscriptions -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
@@ -15,7 +16,7 @@
     <!-- Opt-in (Settings › Show in my Contacts app): adds "Text" and "Chat" actions
          to contacts. Only records under the app's own "Messages++" account are written. -->
     <uses-permission android:name="android.permission.WRITE_CONTACTS" />
-    <!-- Campaign emails: the Mailgun-compatible API or Gmail. -->
+    <!-- Campaign emails (Mailgun-compatible API or Gmail) and the optional Contacts++ account. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Background sending: foreground service while sending, exact wake-up for schedules,
          re-arm after reboot, keep the CPU awake between throttled sends, result notifications -->
@@ -26,7 +27,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- Deliberately NOT declared: WRITE_CONTACTS, READ_PHONE_NUMBERS, READ_CALL_LOG -->
+    <!-- Deliberately NOT declared: READ_PHONE_NUMBERS, READ_CALL_LOG -->
     <application
         android:label="@string/app_name"
         android:name=".MessagesApplication"

@@ -18,7 +18,8 @@ by **text from your own SIM** or by **email**, now or on a schedule. App id `com
   lets you change or remove the signature (docs/BILLING_SETUP.md).
 - **iPhone / not the default app:** texts open in the Messages app one at a time; emails still go by themselves.
 
-No account, no server, no analytics: data stays on the phone (docs/privacy).
+No analytics or ads. Without an account, data stays on the phone; the optional Contacts++ account adds chats,
+backup, the web app and texting from a Contacts++ number (site/privacy).
 
 ## Develop
 

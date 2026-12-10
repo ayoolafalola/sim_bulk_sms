@@ -395,7 +395,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(res.error ?? 'Add call credit to send texts.'),
             action: SnackBarAction(
-                label: 'Add credit', onPressed: () => openContactsNumbers(ref, ContactsNumberService.addCreditUrl)),
+                label: 'Add in Contacts++', onPressed: () => openContactsNumbers(ref, ContactsNumberService.addCreditUrl)),
           ));
         case NumberSendOutcome.refused:
           _snack(res.error ?? 'Couldn\'t send from your Contacts++ number.');

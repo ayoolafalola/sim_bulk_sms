@@ -64,17 +64,25 @@ one-line change (the setup screen then opens the general battery settings list i
 
 Not a restricted permission. Asked only after the user taps "Use phone contacts". The app then keeps a read-only
 copy of the phone's contacts (names, numbers, emails, birthdays, company, address, notes) in its database on the
-phone so they can be messaged and grouped. Nothing is uploaded. Edits happen in the phone's Contacts app.
+phone so they can be messaged and grouped. They are uploaded only if the user signs in to Contacts++ and turns on
+Backup and sync. Edits happen in the phone's Contacts app.
+
+`WRITE_CONTACTS` (not restricted): only with the opt-in Settings › Show in my Contacts app, which adds "Text" and
+"Chat" actions under the app's own "Messages++" account; the user's own contact entries are never changed.
 
 ## 6. Gmail (only if you ship Gmail sending)
 
 The Google OAuth consent screen and its verification are separate from Play (docs/GMAIL_SETUP.md). In Play,
-nothing extra is declared: the app has no server and the email goes straight from the phone to Gmail.
+nothing extra is declared: the email goes straight from the phone to Gmail.
 
 ## 7. Other App content items
 
 - **Privacy policy:** https://messages.comeriver.com/privacy
-- **Ads:** No ads. **App access:** All functionality available without special access (no login).
+- **Ads:** No ads. **App access:** "All or some functionality is restricted": the core app needs no login, but
+  chats, Backup and sync, the web app and texting from a Contacts++ number need the optional Contacts++ account.
+  Give the review login from reviewer_notes.md (phone +234 803 000 0000 and its fixed code).
+- **Account deletion:** in the app (Settings › Contacts++ account › Delete account) and
+  https://contacts.comeriver.com/delete-account.
 - **Content rating:** communication app; users exchange messages with people they choose (answer "Yes" to
   users interacting/communicating), no public user-generated content, no location sharing.
 - **Target audience:** 18+ (people and organisations messaging their own contacts).

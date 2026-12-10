@@ -19,10 +19,10 @@ plain text, so headings are in capitals and bullets are "•".
 
 Name on the phone: **Messages++**.
 
-## Full description (2430/4000)
+## Full description (2958/4000)
 
 ```
-Messages++ is your everyday messaging app with a superpower: send personalised messages to whole groups of your contacts, by text from your own SIM or by email, right now or on a schedule. Texts come from your own number and are billed by your carrier as normal SMS. No account, no server, no per-message fees.
+Messages++ is your everyday messaging app with a superpower: send personalised messages to whole groups of your contacts, by text from your own SIM or by email, right now or on a schedule. Texts come from your own number and are billed by your carrier as normal SMS. No account needed, no per-message fees.
 
 YOUR MESSAGES
 • All your conversations in one place, with notifications you can reply to and mark as read.
@@ -49,15 +49,21 @@ SEND SAFELY
 • People who opt out are always left out.
 • Follow every message: sending, sent, delivered (when your carrier reports it) or failed, and retry the failed ones.
 
+WITH A FREE CONTACTS++ ACCOUNT (OPTIONAL)
+• Free chats instead of texts with Contacts++ members who accept your messages; their replies arrive here.
+• Back up your contacts, groups, campaigns and texts, and bring them to a new phone.
+• Write messages on your computer at messages.comeriver.com; your phone sends them.
+• Have a Contacts++ number? Text from it, even without a SIM, paid from your Contacts++ call credit. You always see the cost first.
+
 FREE, OR COMERIVER PRO
 • Free: every feature, with "Sent via messages.comeriver.com" at the end of campaign messages, up to 5 saved campaigns, 1 schedule and 50 emails a day.
 • Comeriver Pro (monthly or yearly subscription): unlimited campaigns and schedules, automatic birthday wishes, your own email limits, and your own signature or none.
 • Personal messages never carry a signature.
 
 PRIVATE BY DESIGN
-Your contacts and messages stay on your phone. Messages++ has no account and no server, and shows no ads.
+Without an account, your contacts and messages stay on your phone. With the optional Contacts++ account, only the features you turn on use it. No ads, no tracking.
 
-Please only message people who have agreed to hear from you. Standard SMS charges from your carrier apply. Picture messages (MMS) are not supported yet.
+Please only message people who have agreed to hear from you. Standard SMS charges from your carrier apply to texts from your SIM. Picture messages (MMS) are not supported yet.
 
 Messages++ is made by Comeriver Limited and is not affiliated with Google.
 ```

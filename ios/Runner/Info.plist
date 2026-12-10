@@ -65,7 +65,7 @@
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSContactsUsageDescription</key>
-	<string>Messages++ uses your contacts so you can message them and add them to groups. Nothing is uploaded.</string>
+	<string>Messages++ uses your contacts so you can message them and add them to groups. They stay on this device unless you turn on Backup and sync.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

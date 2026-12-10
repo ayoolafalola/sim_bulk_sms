@@ -52,7 +52,8 @@ the optional Contacts++ account), all for **App Functionality**:
 - Contact Info › **Name**, **Phone Number**, **Email Address** (account; campaign emails to the user's email service)
 - Identifiers › **User ID** (Contacts++ account), **Device ID** (push token)
 - Contacts › **Contacts** (Backup and sync, when turned on)
-- User Content › **Emails or Text Messages** (Contacts++ chats; backed-up texts and campaigns)
+- User Content › **Emails or Text Messages** (Contacts++ chats; backed-up texts and campaigns; texts sent from a
+  Contacts++ number, which go through Contacts++ to the phone network)
 
 Without an account, only campaign emails leave the device. This matches `ios/Runner/PrivacyInfo.xcprivacy`.
 
@@ -76,6 +77,10 @@ deletion, Gmail's send-only scope, Pro, and the share sheet and Siri shortcuts.
 - **Sign in with Apple:** not required: the only login is the company's own account system (Contacts++), and it
   is optional (guideline 4.8 exception).
 - **Account deletion (5.1.1(v)):** Settings › Contacts++ account › Delete account opens Contacts++ account deletion.
-- **Expectations:** the listing says texts need a tap in Messages; keep it that way.
+- **Expectations:** the listing says SIM texts need a tap in Messages; keep it that way. Texts from a Contacts++
+  number go without the composer but always after a cost confirmation; the review notes (§4) say so.
+- **Payments (3.1.1):** Contacts++ numbers and call credit are sold only in the Contacts++ app (Apple IAP).
+  Messages++ must never link to a web checkout for them: `openContactsNumbers` opens `contacts://numbers…` or the
+  Contacts++ App Store page. Keep it that way, and never mention web prices in the app.
 - **Screenshots** show the free texting flow; regenerate with `python3 tool/make_screenshots.py` when adding chat
   and backup screens.

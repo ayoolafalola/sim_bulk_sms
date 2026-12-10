@@ -147,7 +147,7 @@ class _ContactsScreenState extends ConsumerState<ContactsScreen> {
               Text('Use your phone\'s contacts?', style: Theme.of(context).textTheme.titleMedium),
               const SizedBox(height: 4),
               const Text('Everyone in your phone\'s Contacts appears here and stays up to date: numbers, emails, '
-                  'birthdays and more. Nothing is uploaded; it stays on this phone.'),
+                  'birthdays and more. It stays on this phone unless you turn on Backup and sync.'),
               OverflowBar(alignment: MainAxisAlignment.end, spacing: 4, children: [
                 TextButton(
                     onPressed: () => ref.read(contactSyncRunnerProvider).disable(), child: const Text('Not now')),
