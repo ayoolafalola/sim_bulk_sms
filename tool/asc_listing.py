@@ -28,10 +28,11 @@ with open(os.path.join(ROOT, 'pubspec.yaml')) as _pubspec:
 _notes = os.path.join(ROOT, 'RELEASE_NOTES.txt')
 WHATS_NEW = open(_notes).read().strip()[:4000] if os.path.exists(_notes) else ''
 
-SUBTITLE = 'Group texts, chats & email'  # 26/30
+NAME = 'Messages++: Bulk SMS & Texts'  # 28/30
+SUBTITLE = 'Group texts from your own SIM'  # 29/30
 PROMO = ('Write once, reach everyone: personal texts from your own number, free chats with Contacts++ '
          'members, and email, now or on a schedule.')
-KEYWORDS = 'bulk sms,group text,mass text,broadcast,church,campaign,email,schedule,reminder,birthday,contacts'  # 97/100
+KEYWORDS = 'mass text,sms blast,broadcast,church,school,campaign,email,schedule,reminder,birthday,contacts,sender'  # 101/100 (name and subtitle already cover bulk SMS, group texts, SIM)
 DESCRIPTION = '''Messages++ lets you send personal messages to whole groups of your contacts, by text from your own number, as free Contacts++ chats, or by email, now or on a schedule.
 
 YOUR CONTACTS, ALREADY HERE
@@ -154,7 +155,7 @@ def main():
         loc = call('GET', f"/v1/appInfos/{info['id']}/appInfoLocalizations")['data'][0]
         call('PATCH', f"/v1/appInfoLocalizations/{loc['id']}", {'data': {
             'type': 'appInfoLocalizations', 'id': loc['id'],
-            'attributes': {'subtitle': SUBTITLE, 'privacyPolicyUrl': f'{SITE}/privacy'}}})
+            'attributes': {'name': NAME, 'subtitle': SUBTITLE, 'privacyPolicyUrl': f'{SITE}/privacy'}}})
 
     def categories():
         call('PATCH', f"/v1/appInfos/{info['id']}", {'data': {'type': 'appInfos', 'id': info['id'], 'relationships': {

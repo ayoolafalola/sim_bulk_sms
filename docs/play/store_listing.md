@@ -5,7 +5,7 @@ plain text, so headings are in capitals and bullets are "•".
 
 | Field | Value |
 | --- | --- |
-| App name (28/30) | `Messages++: Bulk SMS & Texts` (was `Messages++ by Comeriver`; the words people search for, like the App Store name) |
+| App name (28/30) | `Messages++: Bulk SMS & Texts` (same as the App Store; set with `python3 tool/play_listing.py --commit`) |
 | Short description (79/80) | `Bulk SMS & group texts from your own SIM, plus email & chats, now or scheduled.` |
 | App icon (512×512) | `assets/icon/play_store_512.png` |
 | Feature graphic (1024×500) | `assets/icon/play_feature_graphic.png` (source: `assets/icon/src/feature_graphic.svg`) |

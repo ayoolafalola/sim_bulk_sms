@@ -1,6 +1,6 @@
 # Releasing Messages++ on the App Store (iPhone and iPad)
 
-App Store Connect record: **Messages++ Bulk SMS & Messages** (Apple ID 6833393807), bundle `com.comeriver.messages`,
+App Store Connect record: **Messages++: Bulk SMS & Texts** (Apple ID 6833393807), bundle `com.comeriver.messages`,
 team Comeriver Limited (`9S84UDUKSQ`). The listing text lives in `tool/asc_listing.py`; this page covers what a
 person must do and why.
 
@@ -37,8 +37,8 @@ The listing alone can be refreshed any time with `python3 tool/asc_listing.py`.
 ## 3. Listing summary
 | Field | Value |
 | --- | --- |
-| Name | Messages++ Bulk SMS & Messages (set in App Store Connect) |
-| Subtitle | Group texts, chats & email |
+| Name | Messages++: Bulk SMS & Texts (`NAME` in tool/asc_listing.py) |
+| Subtitle | Group texts from your own SIM |
 | Categories | Productivity / Business |
 | Age rating | 4+ (messaging between people who accept each other's messages; no public content) |
 | Support / marketing URL | https://messages.comeriver.com |
