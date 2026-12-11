@@ -1,7 +1,7 @@
 name: sim_bulk_sms
 description: SIM-based bulk SMS campaign manager (Android direct send, iOS composer handoff).
 publish_to: none
-version: 1.0.10+18
+version: 1.0.11+19
 environment:
   sdk: ">=3.4.0 <4.0.0"
   flutter: ">=3.22.0"

@@ -178,15 +178,25 @@ class ContactsPlusAuth {
   }
 
   /// A fresh access token after [failedToken] was refused, or null when the
-  /// session has ended. Concurrent callers share one refresh.
+  /// server ended the session (it answered 401). Anything else (no signal,
+  /// a timeout, the server down for a moment, the keystore not readable
+  /// yet) throws a [ContactsPlusException] and keeps the session, so the
+  /// next request renews it. Concurrent callers share one refresh.
   Future<String?> refresh(String failedToken) async {
     final current = await accessToken();
     if (current != null && current != failedToken) return current;
     if (_refreshing != null) return _refreshing!.future;
     final completer = Completer<String?>();
+    // Callers that never waited on it mustn't make a failure unhandled.
+    completer.future.ignore();
     _refreshing = completer;
     try {
-      final refreshToken = await _storage.read(key: _refreshKey);
+      final String? refreshToken;
+      try {
+        refreshToken = await _storage.read(key: _refreshKey);
+      } catch (_) {
+        throw const ContactsPlusException('Messages++ couldn’t read its Contacts++ sign-in yet. Try again.');
+      }
       if (refreshToken == null) {
         completer.complete(null);
         return null;
@@ -197,11 +207,17 @@ class ContactsPlusAuth {
       final renewed = '${tokens['access_token']}';
       completer.complete(renewed);
       return renewed;
-    } on ContactsPlusException catch (e) {
-      // Offline: keep the session and try again later. Refused: signed out.
-      if (!e.offline) await clearSession();
-      completer.complete(null);
-      return null;
+    } on ContactsPlusException catch (e, stack) {
+      if (e.statusCode == 401) {
+        await clearSession();
+        completer.complete(null);
+        return null;
+      }
+      completer.completeError(e, stack);
+      rethrow;
+    } catch (e, stack) {
+      completer.completeError(e, stack);
+      rethrow;
     } finally {
       _refreshing = null;
     }

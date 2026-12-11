@@ -137,7 +137,7 @@ void main() {
         ['/api/v1/connected-app/me', '/api/v1/auth/refresh', '/api/v1/connected-app/me']);
   });
 
-  test('a refused refresh signs out on the phone; being offline does not', () async {
+  test('a refused refresh signs out on the phone; being offline or a server error does not', () async {
     FlutterSecureStorage.setMockInitialValues({
       'cpp_access_token': 'old',
       'cpp_refresh_token': 'r-1',
@@ -147,8 +147,12 @@ void main() {
       api:
           ContactsPlusApi(baseUrl: 'https://api.test/api/v1', client: MockClient((_) => throw Exception('no network'))),
     );
-    expect(await offline.refresh('old'), isNull);
+    await expectLater(offline.refresh('old'), throwsA(isA<ContactsPlusException>()));
     expect(await offline.account(), isNotNull);
+
+    reply = (_) => json(503, {'errors': []});
+    await expectLater(auth().refresh('old'), throwsA(isA<ContactsPlusException>()));
+    expect(await auth().account(), isNotNull);
 
     reply = (_) => json(401, {
           'errors': [
@@ -158,6 +162,30 @@ void main() {
     final refused = auth();
     expect(await refused.refresh('old'), isNull);
     expect(await refused.account(), isNull);
+  });
+
+  test('an expired token with no signal to renew it fails the request but keeps the sign-in', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'cpp_access_token': 'old',
+      'cpp_refresh_token': 'r-1',
+      'cpp_account': jsonEncode({'id': 'u-1', 'display_name': 'Ada'}),
+    });
+    final a = auth();
+    reply = (request) {
+      if (request.url.path.endsWith('/auth/refresh')) throw Exception('no network');
+      return json(401, {
+        'errors': [
+          {'code': 'unauthenticated', 'message': 'Expired'}
+        ]
+      });
+    };
+
+    await expectLater(a.api.get('/connected-app/me', token: 'old'),
+        throwsA(isA<ContactsPlusException>().having((e) => e.offline, 'offline', isTrue)));
+
+    expect(await a.account(), isNotNull);
+    expect(await a.accessToken(), 'old');
+    expect(await const FlutterSecureStorage().read(key: 'cpp_refresh_token'), 'r-1');
   });
 
   test('server errors become short, safe messages', () async {

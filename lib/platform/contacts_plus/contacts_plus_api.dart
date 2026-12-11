@@ -24,7 +24,9 @@ class ContactsPlusException implements Exception {
 /// JSON client for the Contacts++ `/api/v1` service.
 ///
 /// A 401 is retried once with a refreshed token ([tokenRefresher]); a second
-/// 401 calls [onSessionRejected] so the app can sign out locally.
+/// 401, or a refresh the server refused, calls [onSessionRejected] so the app
+/// signs out locally. A refresh that couldn't reach the server throws its
+/// error instead and the session is kept.
 class ContactsPlusApi {
   ContactsPlusApi({http.Client? client, String? baseUrl})
       : _client = client ?? http.Client(),
