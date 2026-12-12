@@ -4,7 +4,7 @@
 #
 # When enough space is already available, nothing is removed. App folders are
 # Flutter apps. When space is short, old signed bundles go first: only the
-# newest $DISK_KEEP_RELEASES (default 2) of each kind in build/releases are
+# newest $DISK_KEEP_RELEASES (default 1) of each kind in build/releases are
 # kept, since the stores keep every uploaded build. Then caches that are
 # reclaimable but not rebuilt by every build, one at a time: each app's
 # .dart_tool/flutter_build, the Dart analysis server's cache, the Codex,
@@ -35,7 +35,7 @@
 
 disk_free_gb() { df -g "$HOME" | awk 'NR == 2 { print $4 }'; }
 
-DISK_KEEP_RELEASES="${DISK_KEEP_RELEASES:-2}"
+DISK_KEEP_RELEASES="${DISK_KEEP_RELEASES:-1}"
 
 # Signed bundles already uploaded to the stores (which keep them): keep the
 # newest DISK_KEEP_RELEASES of each kind, delete the older ones.

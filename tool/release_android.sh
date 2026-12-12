@@ -65,7 +65,9 @@ mkdir -p "$out"
 defines=(); [[ -f config/production.json ]] && defines=(--dart-define-from-file=config/production.json)
 if [[ -f config/production.json ]]; then python3 tool/firebase_check.py config/production.json android
 else echo "  Note: no config/production.json; chats and web sends arrive only while the app is open."; fi
-flutter build appbundle --release --obfuscate --split-debug-info="$out/debug-info" ${defines[@]+"${defines[@]}"}
+# The obfuscation map turns Dart type names in crash reports back into ours.
+flutter build appbundle --release --obfuscate --split-debug-info="$out/debug-info" \
+  --extra-gen-snapshot-options=--save-obfuscation-map="$out/obfuscation-map.json" ${defines[@]+"${defines[@]}"}
 
 aab=build/app/outputs/bundle/release/app-release.aab
 sha1=$(keytool -printcert -jarfile "$aab" | awk '/SHA1:/ {print $2; exit}')
@@ -78,6 +80,7 @@ cp "$aab" "$bundle"
 echo
 echo "Signed bundle: $bundle"
 echo "Debug info for crash reports: $out/debug-info (keep it)"
+tool/sentry_symbols.sh "$out/debug-info" "$out/obfuscation-map.json"
 
 if [[ -n "$TRACK" ]]; then
   echo
@@ -88,4 +91,6 @@ if [[ -n "$TRACK" ]]; then
   else
     python3 tool/play_upload.py "$bundle" --track "$TRACK" --status completed --release-name "$release_name"
   fi
+  # Google Play keeps the upload: no local copy (debug-info stays for crash reports).
+  rm -f "$bundle" && echo "Bundle deleted: Google Play has it"
 fi

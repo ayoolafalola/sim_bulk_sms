@@ -79,6 +79,7 @@ step "Preparing Flutter and CocoaPods"
 "$FLUTTER" pub get >>"$LOG" 2>&1 || fail "flutter pub get failed."
 ruby ios/tool/configure_native_integration.rb >>"$LOG" 2>&1 || fail "Couldn't configure the Share Extension target."
 "$FLUTTER" build ios --release --config-only --obfuscate --split-debug-info=build/ios-debug-info \
+  --extra-gen-snapshot-options=--save-obfuscation-map=build/ios-obfuscation-map.json \
   --dart-define-from-file="$CONFIG" >>"$LOG" 2>&1 || fail "flutter build ios --config-only failed."
 
 step "Archiving (signed automatically with the API key)"
@@ -87,6 +88,7 @@ xcodebuild -workspace ios/Runner.xcworkspace -scheme Runner -configuration Relea
   -destination 'generic/platform=iOS' -archivePath "$ARCHIVE" DEVELOPMENT_TEAM="$TEAM_ID" \
   "${AUTH[@]}" archive >>"$LOG" 2>&1 \
   || { grep -E "^error:|error: " "$LOG" | tail -8 >&2; fail "Archive failed."; }
+"$ROOT/tool/sentry_symbols.sh" "$ROOT/build/ios-debug-info" "$ROOT/build/ios-obfuscation-map.json" "$ARCHIVE"
 
 options="$ROOT/build/ios/ExportOptions-export.plist"
 mkdir -p "$(dirname "$options")"
@@ -106,6 +108,8 @@ step "Uploading to App Store Connect"
 xcrun altool --upload-app -f "$ipa" -t ios \
   --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --p8-file-path "$ASC_KEY_PATH" >>"$LOG" 2>&1 \
   || { grep -iE "error|fail" "$LOG" | tail -8 >&2; fail "Upload failed."; }
+# App Store Connect keeps the upload: no local copy.
+rm -rf "$EXPORT" "build/releases/$name+$build/messages-plus-plus-$name+$build.ipa"
 step "Uploaded $name ($build). TestFlight processes it in about 10–30 minutes."
 
 if (( wait_for_processing )); then
