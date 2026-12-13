@@ -7,24 +7,25 @@ import 'setup_status.dart';
 
 /// Asks for [item], or opens the right settings page when Android won't ask
 /// again (refused for good) or it's a settings toggle, then re-checks.
+///
+/// Reads through the app's container, never the row's own `ref`: the row can
+/// be gone by the time Android's prompt or settings page closes.
 Future<void> fixSetupItem(WidgetRef ref, SetupItem item, SetupStatus s) async {
-  final bg = ref.read(backgroundSendServiceProvider);
+  final app = ProviderScope.containerOf(ref.context, listen: false);
+  final bg = app.read(backgroundSendServiceProvider);
   if (bg == null) return;
   final permanent = s.permanentlyDenied.contains(item);
   switch (item) {
     case SetupItem.sms:
       // Become the default messaging app (this grants the SMS permissions). If Android
       // won't show the prompt again, open its default-apps settings instead.
-      final messages = ref.read(messagesServiceProvider);
-      final sms = ref.read(smsServiceProvider);
-      final recheck = ref.read(backgroundStatusVersionProvider.notifier);
-      final inbox = ref.read(messagesVersionProvider.notifier);
+      final messages = app.read(messagesServiceProvider);
+      final sms = app.read(smsServiceProvider);
       if (messages != null && !await messages.requestDefault()) await messages.openDefaultAppsSettings();
       if (await messages?.isDefault() ?? false) await sms.requestRequiredPermissions();
-      // Bump through notifiers captured up front: these rebuilds may retire this widget's ref.
-      recheck.state++;
-      inbox.state++;
-      ref.invalidate(capabilitiesProvider);
+      app.read(backgroundStatusVersionProvider.notifier).state++;
+      app.read(messagesVersionProvider.notifier).state++;
+      app.invalidate(capabilitiesProvider);
       return;
     case SetupItem.notifications:
       if (permanent || s.opensSettings(item) || !await bg.requestNotifications()) await bg.openNotificationSettings();
@@ -37,10 +38,10 @@ Future<void> fixSetupItem(WidgetRef ref, SetupItem item, SetupStatus s) async {
         await bg.openAppSettings();
       } else {
         // Allowing contacts here is the go-ahead to use (and sync) the phone's contacts.
-        await ref.read(contactSyncRunnerProvider).enable();
+        await app.read(contactSyncRunnerProvider).enable();
       }
   }
-  ref.read(backgroundStatusVersionProvider.notifier).state++;
+  app.read(backgroundStatusVersionProvider.notifier).state++;
 }
 
 /// One checklist row: status, why it's needed, and a button to fix it.

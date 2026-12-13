@@ -461,7 +461,9 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   /// Automatic sending: become the default messaging app (Play only allows SMS
   /// permissions for it), then make sure the SMS permissions are granted.
   Future<void> _enableAutomatic() async {
-    final messages = ref.read(messagesServiceProvider);
+    // The screen can be closed while Android asks.
+    final app = ProviderScope.containerOf(context, listen: false);
+    final messages = app.read(messagesServiceProvider);
     if (messages == null) return;
     var ok = await messages.requestDefault();
     if (!ok) {
@@ -469,10 +471,10 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       _snack('Choose $appName under SMS app, then come back.');
       return;
     }
-    ok = await ref.read(smsServiceProvider).requestRequiredPermissions();
-    ref.invalidate(capabilitiesProvider);
-    ref.read(backgroundStatusVersionProvider.notifier).state++;
-    ref.read(messagesVersionProvider.notifier).state++;
+    ok = await app.read(smsServiceProvider).requestRequiredPermissions();
+    app.invalidate(capabilitiesProvider);
+    app.read(backgroundStatusVersionProvider.notifier).state++;
+    app.read(messagesVersionProvider.notifier).state++;
     _snack(ok ? 'Automatic sending is on.' : 'SMS permission was not granted.');
   }
 

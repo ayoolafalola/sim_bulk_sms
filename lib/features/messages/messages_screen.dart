@@ -720,10 +720,12 @@ class _MakeDefaultStrip extends ConsumerWidget {
               alignment: AlignmentDirectional.centerEnd,
               child: FilledButton.tonal(
                 onPressed: () async {
+                  // The card can be gone by the time Android's prompt closes.
+                  final app = ProviderScope.containerOf(context, listen: false);
                   final ok = await svc.requestDefault();
                   if (!ok) await svc.openDefaultAppsSettings();
-                  ref.invalidate(capabilitiesProvider);
-                  ref.read(messagesVersionProvider.notifier).state++;
+                  app.invalidate(capabilitiesProvider);
+                  app.read(messagesVersionProvider.notifier).state++;
                 },
                 child: const Text('Make default'),
               ),
