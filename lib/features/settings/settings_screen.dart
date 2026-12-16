@@ -13,6 +13,7 @@ import '../campaigns/campaign_labels.dart';
 import '../contacts/contact_sync_runner.dart';
 import '../account/account_controller.dart';
 import '../backup/backup_controller.dart';
+import '../organizations/organizations_controller.dart';
 import '../phonebook/phonebook_controller.dart';
 import '../pro/pro_controller.dart';
 import 'app_reset.dart';
@@ -83,6 +84,10 @@ class SettingsScreen extends ConsumerWidget {
                 },
               ),
           ]),
+          if (ref.watch(accountProvider).valueOrNull != null) ...[
+            const SizedBox(height: 12),
+            const _OrganizationsGroup(),
+          ],
           const SizedBox(height: 12),
           _Group(children: [
             _Row('Comeriver Pro', null, () => context.push('/settings/pro'),
@@ -218,6 +223,28 @@ class _Row extends StatelessWidget {
           Icon(Icons.chevron_right, color: AppColors.of(context).muted),
         ]),
       );
+}
+
+/// Organisations: those sending from this phone, and (only when there are
+/// any) the shared workspaces this member manages.
+class _OrganizationsGroup extends ConsumerWidget {
+  const _OrganizationsGroup();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final links = ref.watch(orgLinksProvider).valueOrNull ?? const [];
+    final waiting = links.where((l) => l.waiting).length;
+    final workspaces = ref.watch(workspacesProvider).valueOrNull ?? const [];
+    final unread = workspaces.fold<int>(0, (n, w) => n + w.unread);
+    return _Group(children: [
+      _Row('Organisations', links.isEmpty ? null : '${links.length}', () => context.push('/settings/organizations'),
+          trailing: waiting > 0 ? StatusTag('$waiting to answer', tone: Tone.warn) : null),
+      if (workspaces.isNotEmpty)
+        // Unread replies across them, the thing to act on.
+        _Row('Workspaces', null, () => context.push('/messages/workspaces'),
+            trailing: unread > 0 ? StatusTag(unread == 1 ? '1 new reply' : '$unread new replies', tone: Tone.info) : null),
+    ]);
+  }
 }
 
 /// Phone-contacts sync: on/off, how many came from the phone, and when it last ran.

@@ -33,6 +33,9 @@ header.top {
 }
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 800; color: var(--fg); text-decoration: none; }
 .brand img { border-radius: 8px; }
+/* Your own Messages++ or an organisation's workspace. */
+.ws-switch { width: auto; max-width: min(46vw, 260px); padding: 7px 12px; border-radius: 999px; font-weight: 700; background: var(--brand-soft); color: var(--brand-strong); border: 0; text-overflow: ellipsis; }
+[hidden] { display: none !important; }
 .tabs { display: flex; gap: 4px; margin-left: auto; overflow-x: auto; scrollbar-width: none; }
 .tabs a { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 999px; color: var(--fg); text-decoration: none; font-weight: 600; white-space: nowrap; }
 .tabs a[aria-current="page"] { background: var(--brand-soft); color: var(--brand-strong); }
@@ -44,6 +47,8 @@ header.top {
     border-top: 1px solid var(--line); padding: 6px 4px calc(6px + env(safe-area-inset-bottom)); z-index: 6; }
   .tabs a { flex-direction: column; gap: 0; font-size: .75rem; padding: 6px 8px; }
   main { padding-bottom: calc(96px + env(safe-area-inset-bottom)) !important; }
+  /* A blurred header would hold the fixed tab bar inside it: solid on phones. */
+  header.top { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--bg); }
   .brand span { display: none; }
 }
 .icon { margin-left: 4px; border: 0; background: transparent; color: var(--fg); font-size: 1.2rem; width: 40px; height: 40px; border-radius: 999px; cursor: pointer; }

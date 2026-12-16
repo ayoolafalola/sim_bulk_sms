@@ -11,6 +11,7 @@ abstract interface class RelayTransport {
   /// Claims the texts waiting for this phone.
   Future<List<RelayBatch>> claim();
   Future<void> report(List<Map<String, dynamic>> results);
+
   /// Tells Contacts++ which SIMs this phone has ([{slot: 1, label: "MTN NG"}]),
   /// so the web can offer them. Never the SIM's number.
   Future<void> reportSims(List<Map<String, Object?>> sims);
@@ -22,16 +23,51 @@ class RelayJob {
   final String? name;
 }
 
+/// The organisation a batch is sent for (PRODUCT_SPEC §14.3.13).
+class RelayOrganization {
+  const RelayOrganization({required this.id, required this.name});
+  final String id, name;
+}
+
 class RelayBatch {
-  const RelayBatch({required this.id, required this.jobs, this.name, this.source = 'web', this.signature = true, this.sim});
+  const RelayBatch(
+      {required this.id,
+      required this.jobs,
+      this.name,
+      this.source = 'web',
+      this.signature = true,
+      this.sim,
+      this.organization});
   final String id, source;
   final String? name;
+
   /// The SIM chosen on the web: "all", a slot ("2"), or null for Send settings.
   final String? sim;
+
   /// False only for Comeriver's own texts (receipts, invitations, codes from
   /// its business phone), which go without the free app's signature.
+  /// Organisations' texts go without the signature too.
   final bool signature;
   final List<RelayJob> jobs;
+
+  /// Set when the texts are an organisation's, sent from this phone because
+  /// its owner linked it ("For St Mary's Choir").
+  final RelayOrganization? organization;
+}
+
+/// What relayed texts are called in Messages++: "For St Mary's Choir",
+/// "From the web · Choir"…
+String relayCampaignName(RelayBatch batch) {
+  final org = batch.organization;
+  final label = org != null
+      ? 'For ${org.name.trim().isEmpty ? 'your organisation' : org.name.trim()}'
+      : switch (batch.source) {
+          'api' => 'API',
+          'contacts' => 'Contacts++',
+          _ => 'From the web',
+        };
+  final name = batch.name?.trim() ?? '';
+  return name.isEmpty || name == org?.name.trim() ? label : '$label · $name';
 }
 
 class ContactsRelayTransport implements RelayTransport {
@@ -44,7 +80,8 @@ class ContactsRelayTransport implements RelayTransport {
     if (token == null) return const [];
     // "redelivery": claims of ours that never reported come back too (claim
     // below skips the ones this phone already holds).
-    final data = (await _auth.api.post('/messages-plus/relay/claim', const {'redelivery': true}, token: token))['data'] as Map;
+    final data =
+        (await _auth.api.post('/messages-plus/relay/claim', const {'redelivery': true}, token: token))['data'] as Map;
     return [
       for (final b in (data['batches'] as List).cast<Map>())
         RelayBatch(
@@ -53,6 +90,10 @@ class ContactsRelayTransport implements RelayTransport {
           source: '${b['source'] ?? 'web'}',
           signature: b['signature'] != false,
           sim: switch (b['sim']) { final String s when s.isNotEmpty => s, _ => null },
+          organization: switch (b['organization']) {
+            final Map o when o['id'] != null => RelayOrganization(id: '${o['id']}', name: '${o['name'] ?? ''}'),
+            _ => null,
+          },
           jobs: [
             for (final j in (b['jobs'] as List).cast<Map>())
               RelayJob(id: '${j['id']}', to: '${j['to']}', body: '${j['body']}', name: j['name'] as String?),
@@ -108,7 +149,15 @@ class RelayRunner {
     };
     // Texts this phone already holds (handed out again by the server because
     // their result wasn't reported yet): never a second campaign for them.
-    final held = {for (final r in await db.query('relay_links', columns: ['job_id'])) r['job_id'] as String};
+    final held = {
+      for (final r in await db.query('relay_links', columns: ['job_id'])) r['job_id'] as String
+    };
+    // Organisations this phone's owner paused or unlinked here: their texts
+    // wait (the server stops handing them out too; this covers a race).
+    final stopped = {
+      for (final r in await db.query('org_links', columns: ['organization_id'], where: 'paused = 1 OR confirmed = 0'))
+        r['organization_id'] as String,
+    };
     final created = <int>[];
     final optedOut = <Map<String, dynamic>>[];
     for (final batch in batches) {
@@ -125,12 +174,7 @@ class RelayRunner {
           if (suppressed.contains(j.to)) {'id': j.id, 'status': 'opted_out', 'error_code': 'opted_out'},
       ]);
       if (keep.isEmpty) continue;
-      final label = switch (batch.source) {
-        'api' => 'API',
-        'contacts' => 'Contacts++',
-        _ => 'From the web',
-      };
-      final name = batch.name == null || batch.name!.trim().isEmpty ? label : '$label · ${batch.name!.trim()}';
+      final name = relayCampaignName(batch);
       final recipients = [
         for (final j in keep) SnapshotRecipient(name: j.name ?? j.to, phoneE164: j.to, renderedMessage: j.body),
       ];
@@ -157,10 +201,21 @@ class RelayRunner {
       final now = DateTime.now().toUtc().toIso8601String();
       final b = db.batch();
       for (var i = 0; i < keep.length && i < rowIds.length; i++) {
-        b.insert('relay_links', {'job_id': keep[i].id, 'campaign_recipient_id': rowIds[i], 'created_at': now},
+        b.insert(
+            'relay_links',
+            {
+              'job_id': keep[i].id,
+              'campaign_recipient_id': rowIds[i],
+              'created_at': now,
+              'organization_id': batch.organization?.id,
+            },
             conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       await b.commit(noResult: true);
+      if (batch.organization != null && stopped.contains(batch.organization!.id)) {
+        await pauseForOrganization(db, batch.organization!.id);
+        continue;
+      }
       // One that is sending picks the new texts up itself (the sender checks
       // for more before it finishes); asking to start it again would fail.
       if (today?.running != true && !created.contains(id)) created.add(id);
@@ -248,13 +303,56 @@ class RelayRunner {
 
   static String? _lastSims;
 
+  /// Stops this phone's texts for an organisation (its link paused here):
+  /// campaigns of its texts that are waiting or sending pause after the
+  /// current text, marked so resuming the link carries them on.
+  static Future<void> pauseForOrganization(DatabaseExecutor db, String organizationId) => db.rawUpdate('''
+      UPDATE campaigns SET status = 'paused', paused_reason = 'organization', resume_at = NULL, updated_at = ?
+      WHERE status IN ('ready', 'running', 'awaiting_user_action') AND id IN (
+        SELECT r.campaign_id FROM relay_links l JOIN campaign_recipients r ON r.id = l.campaign_recipient_id
+        WHERE l.organization_id = ?)''', [DateTime.now().toUtc().toIso8601String(), organizationId]);
+
+  /// The link is on again: its paused campaigns are ready to carry on
+  /// ([unstarted] picks them up). Returns their ids.
+  static Future<List<int>> resumeForOrganization(DatabaseExecutor db, String organizationId) async {
+    final ids = [
+      for (final r in await db.rawQuery('''
+        SELECT DISTINCT c.id FROM campaigns c JOIN campaign_recipients r ON r.campaign_id = c.id
+        JOIN relay_links l ON l.campaign_recipient_id = r.id
+        WHERE l.organization_id = ? AND c.status = 'paused' AND c.paused_reason = 'organization' ORDER BY c.id''',
+          [organizationId]))
+        r['id'] as int,
+    ];
+    for (final id in ids) {
+      await db.update('campaigns',
+          {'status': 'ready', 'paused_reason': null, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+          where: 'id = ?', whereArgs: [id]);
+    }
+    return ids;
+  }
+
+  /// The link is gone: its texts that haven't gone are cancelled here (and
+  /// reported so), never sent.
+  static Future<void> cancelForOrganization(DatabaseExecutor db, String organizationId) async {
+    final now = DateTime.now().toUtc().toIso8601String();
+    await pauseForOrganization(db, organizationId);
+    await db.rawUpdate('''
+      UPDATE campaign_recipients SET status = 'cancelled', updated_at = ?
+      WHERE status = 'pending' AND id IN (SELECT campaign_recipient_id FROM relay_links WHERE organization_id = ?)''',
+        [now, organizationId]);
+    await db.rawUpdate('''
+      UPDATE campaigns SET status = 'cancelled', paused_reason = NULL, updated_at = ?
+      WHERE status = 'paused' AND paused_reason = 'organization' AND id IN (
+        SELECT r.campaign_id FROM relay_links l JOIN campaign_recipients r ON r.id = l.campaign_recipient_id
+        WHERE l.organization_id = ?)''', [now, organizationId]);
+  }
+
   /// Tells Contacts++ which SIMs this phone has, when that changed since the
   /// last time this app ran it (and once per run).
   Future<void> reportSims(List<SimSubscription> subs) async {
     final sims = <Map<String, Object?>>[
       for (final s in [...subs]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex)))
-        if (s.slotIndex >= 0)
-          {'slot': s.slotIndex + 1, 'label': _label(s)},
+        if (s.slotIndex >= 0) {'slot': s.slotIndex + 1, 'label': _label(s)},
     ];
     final key = '$sims';
     if (key == _lastSims) return;

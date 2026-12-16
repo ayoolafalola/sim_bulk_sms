@@ -25,11 +25,13 @@ class SmsCapabilities {
 }
 
 class SimSubscription {
-  const SimSubscription({required this.id, required this.slotIndex, this.label, this.carrier});
+  const SimSubscription({required this.id, required this.slotIndex, this.label, this.carrier, this.countryIso});
   final int id;          // device-specific; NOT a permanent SIM identity
   final int slotIndex;
   final String? label;
   final String? carrier; // no phone number is inferred
+  /// The SIM's country ("NG"), when the phone says.
+  final String? countryIso;
 }
 
 /// "SIM 2 · Airtel": how a SIM is named in the app and on the web.

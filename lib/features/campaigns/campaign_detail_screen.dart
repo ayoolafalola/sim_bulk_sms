@@ -719,8 +719,11 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           }
           final texts = list.where((r) => !r.isEmail).toList();
           final done = texts.where((r) => r.status != RecipientStatus.pending).length;
+          // Paused with its organisation's link: it carries on when the link is
+          // resumed (the line under the progress bar says so), never on its own.
+          final heldByOrganization = c.status == CampaignStatus.paused && c.pausedReason == 'organization';
           buttons.add(FilledButton.icon(
-            onPressed: (!canTry || _busy) ? null : () => _send(c, cap, list),
+            onPressed: (!canTry || _busy || heldByOrganization) ? null : () => _send(c, cap, list),
             icon: const Icon(Icons.send),
             label: Text(handoff
                 ? 'Open next message (${done + 1} of ${texts.length})'

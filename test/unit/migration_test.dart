@@ -47,6 +47,11 @@ void main() {
     expect(await db.query('campaign_recipients', columns: ['last_sim']), isEmpty);
     // v13: the SIM chosen on the web.
     expect(old.simChoice, isNull);
+    // v14: organisation links, shared replies and workspaces, apart from personal data.
+    for (final table in ['org_links', 'org_shareable', 'org_inbound_queue', 'workspaces', 'workspace_records', 'workspace_cache']) {
+      expect(await db.query(table), isEmpty, reason: table);
+    }
+    expect(await db.query('relay_links', columns: ['organization_id']), isEmpty);
   });
 
   test('a v2 database upgrades to the current version: settings default, campaigns kept', () async {

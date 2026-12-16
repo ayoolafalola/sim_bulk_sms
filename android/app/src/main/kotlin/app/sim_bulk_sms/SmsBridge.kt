@@ -108,6 +108,8 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
                 "isDefaultSms" to MessageStore.isDefault(ctx)))
             "requestPermissions" -> requestPermissions(result)
             "getSubscriptions" -> result.success(subscriptions())
+            // The phone's IANA time zone ("Africa/Lagos"), for schedules set here.
+            "timeZone" -> result.success(java.util.TimeZone.getDefault().id)
             "openComposer" -> openComposer(call, result)
             "sendTextMessage", "sendMultipartTextMessage" -> send(call, result)
             else -> result.notImplemented()
@@ -150,7 +152,9 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
             val sm = ctx.getSystemService(SubscriptionManager::class.java)
             sm.activeSubscriptionInfoList.orEmpty().map {
                 mapOf("id" to it.subscriptionId, "slot" to it.simSlotIndex,
-                      "label" to it.displayName?.toString(), "carrier" to it.carrierName?.toString())
+                      "label" to it.displayName?.toString(), "carrier" to it.carrierName?.toString(),
+                      // The SIM's country ("ng"), to read local numbers that reach it.
+                      "country" to it.countryIso?.takeIf { c -> c.isNotBlank() })
             } // phone number deliberately not read
         } catch (e: SecurityException) { emptyList() }
     }

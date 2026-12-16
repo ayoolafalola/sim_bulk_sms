@@ -10,7 +10,9 @@ import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/contacts_plus/messages_push_service.dart';
 import '../../platform/ios_integration/ios_integration_service.dart';
 import '../backup/backup_controller.dart';
+import '../../app/sending_providers.dart';
 import '../chats/chats_providers.dart';
+import '../organizations/organizations_controller.dart';
 import '../phonebook/phonebook_controller.dart';
 import '../relay/relay_controller.dart';
 import 'account_controller.dart';
@@ -34,7 +36,8 @@ class ContactsPlusLinkListener extends ConsumerStatefulWidget {
 class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListener> with WidgetsBindingObserver {
   StreamSubscription<Uri>? _links, _pushLinks;
   StreamSubscription<Map<String, dynamic>>? _pushData;
-  Timer? _report;
+  StreamSubscription<String>? _texts;
+  Timer? _report, _replies;
   final _seen = <String>{};
 
   /// Widget tests run without the native plugins (links, push, secure storage).
@@ -54,13 +57,32 @@ class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListe
       if (data['type'] == 'relay') unawaited(ref.read(relayControllerProvider).run());
       // A campaign, contact or group changed on the web: bring it here now.
       if (data['type'] == 'sync') unawaited(ref.read(backupControllerProvider.notifier).syncWeb(force: true));
+      // An organisation asked to send from this phone: show it to answer.
+      if (data['type'] == 'organization_link') {
+        unawaited(ref.read(organizationsControllerProvider).run(refreshLinks: true));
+        widget.onAppLink?.call(Uri.parse('${data['deep_link'] ?? 'messagesplus://messages/organizations'}'));
+      }
+      // A shared workspace changed (a campaign, a reply…): bring it here now.
+      if (data['type'] == 'workspace') {
+        unawaited(ref.read(organizationsControllerProvider).syncWorkspaces(org: data['organization_id'] as String?));
+      }
     });
+    // A text arrived: share it with an organisation's inbox if it may be.
+    _texts = ref.read(messagesServiceProvider)?.events.listen((type) {
+      if (type != 'changed') return;
+      _replies?.cancel();
+      _replies = Timer(const Duration(seconds: 3), () => ref.read(organizationsControllerProvider).shareReplies());
+    }, onError: (_) {});
     // Results of texts sent for the web go back within a minute; web changes
     // and campaign progress sync every few minutes while the app is open.
     var ticks = 0;
     _report = Timer.periodic(const Duration(minutes: 1), (_) {
       ref.read(relayControllerProvider).reportResults();
-      if (++ticks % 3 == 0) unawaited(ref.read(backupControllerProvider.notifier).syncWeb());
+      if (++ticks % 3 == 0) {
+        unawaited(ref.read(backupControllerProvider.notifier).syncWeb());
+        unawaited(ref.read(organizationsControllerProvider).run());
+      }
+      if (ticks % 10 == 0) unawaited(ref.read(organizationsControllerProvider).syncWorkspaces());
     });
     push.activate(ref.read(contactsPlusAuthProvider));
     WidgetsBinding.instance.addObserver(this);
@@ -94,6 +116,8 @@ class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListe
       if (await ref.read(accountProvider.future) == null) return;
       await ref.read(relayControllerProvider).run();
       await ref.read(backupControllerProvider.notifier).runIfDue();
+      unawaited(ref.read(organizationsControllerProvider).run());
+      unawaited(ref.read(organizationsControllerProvider).syncWorkspaces());
     } catch (_) {
       // Background work: tried again on the next return to the app.
     }
@@ -103,6 +127,8 @@ class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListe
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _report?.cancel();
+    _replies?.cancel();
+    _texts?.cancel();
     _links?.cancel();
     _pushLinks?.cancel();
     _pushData?.cancel();

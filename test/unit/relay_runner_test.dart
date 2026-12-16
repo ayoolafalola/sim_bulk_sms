@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sim_bulk_sms/data/database/app_database.dart';
 import 'package:sim_bulk_sms/data/repositories/campaign_repository.dart';
 import 'package:sim_bulk_sms/domain/models/statuses.dart';
+import 'package:sim_bulk_sms/features/campaigns/campaign_labels.dart';
 import 'package:sim_bulk_sms/features/relay/relay_runner.dart';
 import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -218,5 +219,92 @@ void main() {
     ];
 
     expect((await runner.claim()).single, isNot(first));
+  });
+
+  test("an organisation's texts are labelled for it, go without the signature, from the link's SIM", () async {
+    transport.waiting = [
+      const RelayBatch(
+          id: 'b1',
+          name: 'Sunday reminder',
+          source: 'organization',
+          signature: false,
+          sim: '2',
+          organization: RelayOrganization(id: 'org-1', name: "St Mary's Choir"),
+          jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Practice at 6')]),
+      // A reply from the shared inbox: named after the organisation itself.
+      const RelayBatch(
+          id: 'b2',
+          name: "St Mary's Choir",
+          source: 'organization',
+          signature: false,
+          organization: RelayOrganization(id: 'org-1', name: "St Mary's Choir"),
+          jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Thanks!')]),
+    ];
+    final ids = await runner.claim();
+    final made = [for (final id in ids) (await campaigns.get(id))!];
+
+    expect(made.map((c) => c.name), ["For St Mary's Choir · Sunday reminder", "For St Mary's Choir"]);
+    expect([for (final id in ids) await campaigns.signatureOff(id)], [true, true]);
+    expect(made.first.simChoice, '2');
+    expect((await db.query('relay_links', columns: ['organization_id'])).map((r) => r['organization_id']),
+        everyElement('org-1'));
+  });
+
+  test('relayed texts are named by where they come from', () {
+    expect(
+        relayCampaignName(const RelayBatch(id: 'b', jobs: [], name: 'Choir')), 'From the web · Choir');
+    expect(
+        relayCampaignName(const RelayBatch(
+            id: 'b', jobs: [], name: '', organization: RelayOrganization(id: 'o', name: 'Rotary'))),
+        'For Rotary');
+  });
+
+  test("pausing an organisation's link stops its texts here; resuming carries them on", () async {
+    const org = RelayOrganization(id: 'org-1', name: 'Rotary');
+    transport.waiting = [
+      const RelayBatch(id: 'b1', organization: org, signature: false, jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
+      const RelayBatch(id: 'b2', name: 'Mine', jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'Hi')]),
+    ];
+    final ids = await runner.claim();
+    await db.update('campaigns', {'status': 'running'}, where: 'id = ?', whereArgs: [ids.first]);
+
+    await RelayRunner.pauseForOrganization(db, 'org-1');
+    final paused = (await campaigns.get(ids.first))!;
+    expect(paused.status, CampaignStatus.paused);
+    expect(paused.pausedReason, 'organization');
+    expect(pausedReasonText(paused), contains('Settings › Organisations'), reason: 'why Resume is off');
+    expect((await campaigns.get(ids.last))!.status, CampaignStatus.ready, reason: "the member's own texts go on");
+    expect(await runner.unstarted(), [ids.last]);
+
+    expect(await RelayRunner.resumeForOrganization(db, 'org-1'), [ids.first]);
+    expect(await runner.unstarted(), ids, reason: 'sent from here again');
+  });
+
+  test('texts for a paused organisation that still arrive wait, paused', () async {
+    await db.insert('org_links', {'id': 'l1', 'organization_id': 'org-1', 'organization_name': 'Rotary', 'confirmed': 1, 'paused': 1});
+    transport.waiting = [
+      const RelayBatch(
+          id: 'b1',
+          organization: RelayOrganization(id: 'org-1', name: 'Rotary'),
+          jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
+    ];
+    expect(await runner.claim(), isEmpty);
+    final c = (await campaigns.recent()).single;
+    expect(c.status, CampaignStatus.paused);
+    expect(c.pausedReason, 'organization');
+  });
+
+  test("unlinking cancels the organisation's texts not yet sent, and reports them", () async {
+    transport.waiting = [
+      const RelayBatch(
+          id: 'b1',
+          organization: RelayOrganization(id: 'org-1', name: 'Rotary'),
+          jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi')]),
+    ];
+    final id = (await runner.claim()).single;
+    await RelayRunner.cancelForOrganization(db, 'org-1');
+    expect((await campaigns.get(id))!.status, CampaignStatus.cancelled);
+    await runner.reportResults();
+    expect(transport.reports.single, containsPair('status', 'cancelled'));
   });
 }

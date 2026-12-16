@@ -12,8 +12,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/app/app.css?v=efcffe48d4">
-<script type="module" src="/app/app.js?v=f9b1de2739"></script>
+<link rel="stylesheet" href="/app/app.css?v=89d5abd3b8">
+<script type="module" src="/app/app.js?v=e89a518158"></script>
 </head>
 <body>
 <header class="top">
@@ -21,7 +21,8 @@
     <img src="/assets/messages-plus-plus-icon.png" alt="" width="32" height="32">
     <span>Messages++</span>
   </a>
-  <nav class="tabs" aria-label="Main" hidden>
+  <select class="ws-switch" data-ws-switch aria-label="Workspace: your own Messages++ or an organisation's" hidden></select>
+  <nav class="tabs" data-tabs="main" aria-label="Main" hidden>
     <a href="/app/campaigns" data-link data-tab="campaigns"><span aria-hidden="true">✎</span> Campaigns</a>
     <a href="/app/chats" data-link data-tab="chats"><span aria-hidden="true">💬</span> Chats <b class="count" data-count="chats"></b></a>
     <a href="/app/people" data-link data-tab="people"><span aria-hidden="true">☺</span> People <b class="count" data-count="people"></b></a>
@@ -29,6 +30,7 @@
     <a href="/app/backup" data-link data-tab="backup"><span aria-hidden="true">☁</span> Backup</a>
     <a href="/app/developers" data-link data-tab="developers"><span aria-hidden="true">⌘</span> API</a>
   </nav>
+  <nav class="tabs" data-tabs="workspace" aria-label="Organisation" hidden></nav>
   <button class="icon" type="button" data-signout hidden title="Sign out" aria-label="Sign out">⎋</button>
 </header>
 <main id="view" tabindex="-1"><p class="loading">Loading…</p></main>

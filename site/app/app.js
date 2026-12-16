@@ -50,7 +50,7 @@ const session = {
   get token() { return store.get('mpw_access'); },
   get signedIn() { return Boolean(store.get('mpw_access')); },
   save(t) { store.set('mpw_access', t.access_token); if (t.refresh_token) store.set('mpw_refresh', t.refresh_token); },
-  clear() { ['mpw_access', 'mpw_refresh', 'mpw_me', 'mpw_records', 'mpw_cursor'].forEach(store.del); },
+  clear() { ['mpw_access', 'mpw_refresh', 'mpw_me', 'mpw_records', 'mpw_cursor', 'mpw_ws_current'].forEach(store.del); clearWorkspaces(); },
 };
 const messageFrom = (body, status) => {
   const e = body?.errors;
@@ -1145,9 +1145,794 @@ async function viewChat(id) {
   $('#reply').addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); } });
 }
 
+// ---------- organisation workspaces (shared Messages++, PRODUCT_SPEC §14.3.14) ----------
+// An organisation's managers share campaigns, groups, templates and an inbox.
+// Never mixed with the person's own Messages++: each workspace has its own
+// cache (mpw_ws_<id>_…) and its own pages under /app/workspaces/<id>.
+const WS_RE = '[0-9a-f-]{36}';
+const ACCESS_LABEL = { admin: 'Admin', communications: 'Communications', membership: 'Membership', lead: 'Unit lead' };
+const ALLOWED = {
+  campaigns: ['admin', 'communications', 'lead'],
+  inbox: ['admin', 'communications', 'lead'],
+  groups: ['admin', 'communications', 'membership'],
+  templates: ['admin', 'communications', 'lead'],
+  settings: ['admin'],
+  approve: ['admin'],
+};
+const can = (w, what) => Boolean(w && ALLOWED[what]?.includes(w.access));
+const wsPath = (id, rest = '') => `/app/workspaces/${id}${rest}`;
+const wsApi = (id, rest = '', opts) => api(`/messages-plus/workspaces/${id}${rest}`, opts);
+const byName = (a, b) => String(a.data?.name || '').localeCompare(String(b.data?.name || ''));
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** The workspaces this person can open, cached so the switcher shows at once. */
+const workspaces = {
+  list: (() => { try { return JSON.parse(store.get('mpw_workspaces') || '[]'); } catch { return []; } })(),
+  get(id) { return this.list.find(w => w.id === id); },
+  save() { store.set('mpw_workspaces', JSON.stringify(this.list)); drawSwitcher(); wsCounts(); },
+  async refresh() {
+    const d = await api('/messages-plus/workspaces');
+    this.list = d.workspaces || [];
+    this.save();
+    return this.list;
+  },
+  put(w) { if (!w?.id) return; const i = this.list.findIndex(x => x.id === w.id); i < 0 ? this.list.push(w) : (this.list[i] = w); this.save(); },
+};
+
+/** One workspace's synced records: campaign_plan, campaign_status, group, template, setting. */
+const wsStores = {};
+const wsRecords = id => (wsStores[id] ??= (() => {
+  const k = `mpw_ws_${id}`;
+  let inflight = null;
+  const rs = {
+    data: (() => { try { return JSON.parse(store.get(`${k}_records`) || '{}'); } catch { return {}; } })(),
+    cursor: Number(store.get(`${k}_cursor`) || 0),
+    list(kind) { return Object.values(this.data).filter(r => r.kind === kind && !r.deleted && r.data); },
+    get(kind, key) { const r = this.data[`${kind}/${key}`]; return r && !r.deleted && r.data ? r : null; },
+    save() { store.set(`${k}_cursor`, String(this.cursor)); store.set(`${k}_records`, JSON.stringify(this.data)); },
+    /** Only what changed since the last pull. Resolves true when anything did. */
+    refresh() {
+      inflight ??= (async () => {
+        const before = this.cursor;
+        let more = true, pages = 0;
+        while (more && pages < 100) {
+          const page = await wsApi(id, `/sync?since=${this.cursor}`);
+          for (const r of page.records || []) {
+            const rid = `${r.kind}/${r.key}`;
+            if (r.deleted || !r.data) delete this.data[rid]; else this.data[rid] = r;
+          }
+          this.cursor = page.cursor; more = page.has_more; pages++;
+        }
+        this.save();
+        wsCounts();
+        return this.cursor !== before;
+      })().finally(() => { inflight = null; });
+      return inflight;
+    },
+    /** Optimistic: shows at once, put back if the server says no; then the server's version. */
+    async push(list) {
+      const before = list.map(r => [`${r.kind}/${r.key}`, this.data[`${r.kind}/${r.key}`]]);
+      const name = me()?.display_name || me()?.name || 'You';
+      for (const r of list) {
+        const rid = `${r.kind}/${r.key}`;
+        if (r.deleted) delete this.data[rid];
+        else this.data[rid] = { ...r, updated_at: new Date().toISOString(), updated_by: name };
+      }
+      try { await wsApi(id, '/sync', { method: 'POST', body: { records: list } }); }
+      catch (e) {
+        for (const [rid, r] of before) { if (r) this.data[rid] = r; else delete this.data[rid]; }
+        this.save();
+        throw e;
+      }
+      this.save();
+      await this.refresh().catch(() => {});
+    },
+  };
+  return rs;
+})());
+
+/** Units and member types, for audiences (cached per workspace). */
+const wsDirectory = {
+  get(id) { try { return JSON.parse(store.get(`mpw_ws_${id}_dir`) || 'null'); } catch { return null; } },
+  async load(id) {
+    const d = await wsApi(id, '/people?page=1');
+    const dir = { units: d.units || [], types: d.types || [] };
+    store.set(`mpw_ws_${id}_dir`, JSON.stringify(dir));
+    return dir;
+  },
+};
+
+/** Removes every workspace cache from this browser (sign-out). */
+const clearWorkspaces = () => {
+  try { Object.keys(localStorage).filter(k => k.startsWith('mpw_ws_') || k === 'mpw_workspaces').forEach(store.del); } catch { /* private mode */ }
+  Object.keys(wsStores).forEach(k => delete wsStores[k]);
+  Object.keys(wsInbox).forEach(k => delete wsInbox[k]);
+  workspaces.list = [];
+};
+
+const currentWs = () => location.pathname.match(new RegExp(`^/app/workspaces/(${WS_RE})`))?.[1] || null;
+
+function drawSwitcher() {
+  const sel = document.querySelector('[data-ws-switch]'); if (!sel) return;
+  const list = workspaces.list;
+  sel.hidden = !session.signedIn || !list.length;
+  sel.innerHTML = '';
+  sel.append(new Option('My Messages++', ''));
+  for (const w of list) sel.append(new Option(`${w.name}${w.unread ? ` · ${w.unread} new` : ''}${w.enabled ? '' : ' (off)'}`, w.id));
+  sel.value = currentWs() || '';
+}
+
+function drawWsTabs(w) {
+  const nav = document.querySelector('[data-tabs="workspace"]'); if (!nav) return;
+  if (!w) { nav.innerHTML = ''; return; }
+  const tabs = [
+    can(w, 'campaigns') && ['campaigns', '/campaigns', '✎', 'Campaigns', 'ws-campaigns'],
+    can(w, 'inbox') && ['inbox', '/inbox', '💬', 'Inbox', 'ws-inbox'],
+    can(w, 'groups') && ['groups', '/groups', '👥', 'Groups', ''],
+    can(w, 'templates') && ['templates', '/templates', '❏', 'Templates', ''],
+    ['activity', '/activity', '⟲', 'Activity', ''],
+    can(w, 'settings') && ['settings', '/settings', '⚙', 'Settings', ''],
+  ].filter(Boolean);
+  nav.innerHTML = tabs.map(([t, p, icon, label, count]) => html`<a href="${wsPath(w.id, p)}" data-link data-tab="ws-${t}"><span aria-hidden="true">${icon}</span> ${label}${count ? html` <b class="count" data-count="${count}"></b>` : ''}</a>`.s).join('');
+  wsCounts();
+}
+
+/** Badges: unread replies, and campaigns waiting for an admin's approval. */
+function wsCounts() {
+  const id = currentWs(); if (!id) return;
+  const w = workspaces.get(id);
+  const set = (k, n) => { const el = document.querySelector(`[data-count="${k}"]`); if (el) el.textContent = n ? String(n) : ''; };
+  set('ws-inbox', w?.unread || 0);
+  set('ws-campaigns', can(w, 'approve') ? wsRecords(id).list('campaign_plan').filter(p => p.data.awaiting_approval).length : 0);
+}
+
+/** The workspace for a page, or a clear note when it can't be opened. */
+async function wsGate(id) {
+  let w = workspaces.get(id);
+  if (!w) {
+    try { await workspaces.refresh(); } catch (e) { render(html`<div class="banner">${e.message}</div><p><a href="/app/campaigns" data-link>‹ My Messages++</a></p>`); return null; }
+    w = workspaces.get(id);
+  }
+  if (!w) {
+    render(html`<h1>Not available</h1><p class="muted">You don't manage this organisation's Messages++, or it isn't turned on yet.</p><p><a href="/app/campaigns" data-link>‹ My Messages++</a></p>`);
+    return null;
+  }
+  store.set('mpw_ws_current', id);
+  drawWsTabs(w);
+  markTabs();
+  drawSwitcher();
+  return w;
+}
+/** A page the person's role doesn't include. */
+const wsNotForRole = (w, what) => render(html`<h1>${w.name}</h1><div class="banner">As ${ACCESS_LABEL[w.access] || w.access} you don't have ${what} here. <a href="${wsPath(w.id)}" data-link>Go to your workspace</a></div>`);
+const wsHeader = (w, title, actions = '') => html`<p class="small muted">${w.name} · ${ACCESS_LABEL[w.access] || w.access}${w.access === 'lead' ? ` of ${plural((w.units || []).length, 'unit', 'units')}` : ''}</p>
+  <div class="row"><h1 class="grow">${title}</h1>${raw(actions instanceof Raw ? actions.s : '')}</div>
+  ${w.enabled ? '' : html`<div class="banner">The shared workspace is off, so nothing can be changed or sent yet. ${can(w, 'settings') ? html`<a href="${wsPath(w.id, '/settings')}" data-link>Turn it on in Settings</a>` : 'An admin can turn it on.'}</div>`}`;
+
+/** Background pull for list pages: what's cached shows first, changes redraw. */
+const wsSyncThenRedraw = id => wsRecords(id).refresh().then(changed => {
+  const listPage = new RegExp(`^/app/workspaces/${id}(/campaigns|/groups|/templates)?$`).test(location.pathname);
+  if (changed && listPage) route({ keepScroll: true });
+}).catch(e => toast(e.message));
+
+// ----- schedules: weekdays 1–7, Monday first -----
+const describeWsSchedule = sch => {
+  if (!sch) return 'Send now';
+  if (sch.kind === 'once') return `Once · ${when(sch.at)}`;
+  const days = (sch.weekdays || []).slice().sort().map(d => WEEKDAYS[d - 1]).filter(Boolean);
+  const m = Number(sch.minute_of_day || 0);
+  const hh = String(Math.floor(m / 60)).padStart(2, '0'), mm = String(m % 60).padStart(2, '0');
+  return `Every ${days.length === 7 ? 'day' : days.join(', ')} at ${hh}:${mm}${sch.ends_on ? ` until ${sch.ends_on}` : ''}`;
+};
+/** [label, tone] for a shared campaign, from its plan and the server's status record. */
+const wsPlanState = (rs, p) => {
+  const s = rs.get('campaign_status', p.key)?.data;
+  if (p.data.awaiting_approval) return ['Waiting for approval', 'warn'];
+  if (s?.status === 'sending') return ['Sending', 'warn'];
+  if (p.data.schedule && p.data.enabled) return ['Scheduled', ''];
+  if (p.data.schedule) return ['Paused', 'warn'];
+  if (s?.status === 'done') return s.failed ? ['Sent, some failed', 'bad'] : ['Sent', ''];
+  return ['Not sent', 'warn'];
+};
+const runLine = s => !s ? '' : s.status === 'sending'
+  ? `Sending to ${plural(s.recipients || 0, 'person', 'people')} since ${when(s.started_at)}`
+  : `Last sent ${when(s.finished_at || s.started_at)}: ${[`${s.sent || 0} sent`, s.failed ? `${s.failed} failed` : '', s.held ? `${s.held} held back` : '', s.opted_out ? `${s.opted_out} opted out` : ''].filter(Boolean).join(' · ')}`;
+
+async function viewWsCampaigns(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'campaigns')) return go(wsPath(id, '/groups'), true);
+  const rs = wsRecords(id);
+  // Waiting for approval first (an admin's to-do), then newest.
+  const plans = rs.list('campaign_plan').sort((a, b) => Number(Boolean(b.data.awaiting_approval)) - Number(Boolean(a.data.awaiting_approval))
+    || String(b.updated_at || '').localeCompare(String(a.updated_at || '')));
+  const waiting = plans.filter(p => p.data.awaiting_approval).length;
+  render(html`${wsHeader(w, html`Campaigns <span class="muted small">${plans.length}</span>`, w.enabled ? html`<a class="btn" href="${wsPath(id, '/campaigns/new')}" data-link>＋ New campaign</a>` : '')}
+    <p class="muted">Shared with ${w.name}'s managers. Contacts++ sends them at the time set, with the same opt-outs, quiet hours and limits as announcements. You see names, never numbers.</p>
+    ${waiting && can(w, 'approve') ? html`<div class="banner">${plural(waiting, 'campaign is', 'campaigns are')} waiting for your approval.</div>` : ''}
+    <div class="card"><ul class="list" data-list></ul></div><p><button class="btn secondary" data-more hidden>↓ Show more</button></p>`);
+  let shown = 50;
+  const draw = () => {
+    $('[data-list]').innerHTML = plans.slice(0, shown).map(p => {
+      const [label, tone] = wsPlanState(rs, p);
+      const s = rs.get('campaign_status', p.key)?.data;
+      return html`<li><a class="item" href="${wsPath(id, `/campaigns/${encodeURIComponent(p.key)}`)}" data-link><span class="avatar">${p.data.schedule?.kind === 'weekly' ? '↻' : '✉'}</span>
+        <span class="grow"><strong class="ellipsis">${p.data.name || 'Untitled'}</strong><br><span class="small muted">${describeWsSchedule(p.data.schedule)}${p.updated_by ? ` · by ${p.updated_by}` : ''}${s ? ` · ${runLine(s)}` : ''}</span></span>
+        <span class="tag ${tone}">${label}</span></a></li>`.s;
+    }).join('') || html`<li class="muted">No shared campaigns yet.${w.enabled ? html` <a href="${wsPath(id, '/campaigns/new')}" data-link>Set up the first one</a>.` : ''}</li>`.s;
+    $('[data-more]').hidden = plans.length <= shown;
+  };
+  $('[data-more]').addEventListener('click', () => { shown += 50; draw(); });
+  draw();
+  wsSyncThenRedraw(id);
+}
+
+/** A searchable, paged picker over the organisation's people: names only. chosen: Map id → name. */
+function wsPeoplePicker(box, id, chosen, onChange, { disabled = false } = {}) {
+  box.innerHTML = html`<div class="chips" data-chosen></div>
+    ${disabled ? '' : html`<input type="search" placeholder="Search names" aria-label="Search people" data-pq style="margin-top:8px">
+    <ul class="list" data-pl style="max-height:360px;overflow:auto"></ul>
+    <p><button type="button" class="btn secondary" data-pmore hidden>↓ Show more</button></p>`}`.s;
+  // Members: how they chose to get notices. People on the list: by text or email.
+  const channel = {
+    app_then_text: ' · App, text if missed', app_only: ' · App only', always_text: ' · Always texted', email_too: ' · Email too',
+    sms: ' · text', email: ' · email',
+  };
+  const drawChosen = () => {
+    $('[data-chosen]', box).innerHTML = [...chosen].map(([pid, name]) => html`<button type="button" class="chip" data-unpick="${pid}" ${disabled ? 'disabled' : ''} aria-label="Remove ${name || 'this person'}">${name || 'Someone'}${disabled ? '' : ' ✕'}</button>`.s).join('')
+      || html`<span class="muted small">No one picked.</span>`.s;
+  };
+  drawChosen();
+  if (disabled) return;
+  let page = 1, q = '', timer, seq = 0, started = false;
+  const list = $('[data-pl]', box), more = $('[data-pmore]', box);
+  const row = p => html`<li><label class="check" style="margin:0;width:100%"><input type="checkbox" data-pick="${p.id}" data-name="${p.name}" ${chosen.has(p.id) ? 'checked' : ''}>
+    <span class="grow"><strong>${p.name || 'No name'}</strong> <span class="small muted">${p.member ? 'Member' : 'On the list'}${channel[p.channel] || ''}</span></span></label></li>`.s;
+  const load = async reset => {
+    const mine = ++seq;
+    if (reset) { page = 1; list.innerHTML = html`<li class="loading">Loading…</li>`.s; }
+    try {
+      const d = await wsApi(id, `/people?page=${page}${q ? `&search=${encodeURIComponent(q)}` : ''}`);
+      if (mine !== seq) return;
+      if (reset) list.innerHTML = '';
+      list.insertAdjacentHTML('beforeend', (d.people || []).map(row).join('') || (reset ? html`<li class="muted small">${q ? 'No one matches.' : 'No one yet.'}</li>`.s : ''));
+      more.hidden = !d.next_page; page = d.next_page || page;
+    } catch (e) { if (mine === seq) list.innerHTML = html`<li class="muted">${e.message}</li>`.s; }
+  };
+  /** Loads when first shown, so a closed section costs nothing. */
+  const start = () => { if (!started) { started = true; load(true); } };
+  box.addEventListener('input', ev => {
+    if (!ev.target.matches('[data-pq]')) return;
+    clearTimeout(timer); timer = setTimeout(() => { q = ev.target.value.trim().slice(0, 80); load(true); }, 250);
+  });
+  box.addEventListener('change', ev => {
+    const pid = ev.target.dataset.pick; if (!pid) return;
+    ev.target.checked ? chosen.set(pid, ev.target.dataset.name) : chosen.delete(pid);
+    drawChosen(); onChange();
+  });
+  box.addEventListener('click', ev => {
+    const pid = ev.target.closest('[data-unpick]')?.dataset.unpick;
+    if (pid) {
+      chosen.delete(pid); drawChosen();
+      const cb = box.querySelector(`[data-pick="${CSS.escape(pid)}"]`); if (cb) cb.checked = false;
+      onChange();
+    }
+    if (ev.target.closest('[data-pmore]')) load(false);
+  });
+  return start;
+}
+
+const sortedIds = set => [...set].map(String).sort();
+const stripApproval = d => { const { approved, approved_by, awaiting_approval, send_when_approved, ...rest } = d; return rest; };
+const sameJson = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+async function viewWsCampaign(id, key, query) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'campaigns')) return wsNotForRole(w, 'campaigns');
+  const rs = wsRecords(id);
+  const back = html`<p><a href="${wsPath(id, '/campaigns')}" data-link>‹ Campaigns</a></p>`;
+  const existing = key ? rs.get('campaign_plan', key) : null;
+  if (key && !existing) { render(html`${back}<div class="banner">This campaign was deleted, or it's for units you don't lead.</div>`); return; }
+  const copyOf = query.get('copy') ? rs.get('campaign_plan', query.get('copy')) : null;
+  const d = existing?.data || (copyOf ? { ...stripApproval(copyOf.data), name: `${copyOf.data.name} (copy)`, schedule: null, enabled: true }
+    : { name: '', template: '', channel: 'sms', audience: {}, schedule: null, enabled: true });
+  const lead = w.access === 'lead';
+  const status = existing ? rs.get('campaign_status', key)?.data : null;
+  const sending = status?.status === 'sending';
+  const editable = w.enabled && !sending;
+  const a0 = d.audience || {};
+  const sch = d.schedule;
+  const at = sch?.kind === 'once' && sch.at ? new Date(sch.at) : null;
+  const local = dt => dt ? new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
+  const minute = sch?.kind === 'weekly' ? Number(sch.minute_of_day) : 9 * 60;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const templates = rs.list('template').sort(byName);
+  const groups = rs.list('group').sort(byName);
+  const [label, tone] = existing ? wsPlanState(rs, existing) : [null, ''];
+  render(html`${back}
+    <p class="small muted">${w.name}</p>
+    <div class="row"><h1 class="grow">${existing ? d.name || 'Untitled' : 'New campaign'}</h1>${label ? html`<span class="tag ${tone}">${label}</span>` : ''}</div>
+    ${existing?.updated_by ? html`<p class="small muted">Last changed by ${existing.updated_by} · ${when(existing.updated_at)}</p>` : ''}
+    ${d.awaiting_approval ? html`<div class="banner">Waiting for an admin to approve it${d.send_when_approved ? ', then it sends' : ''}.
+      ${can(w, 'approve') ? html`<p style="margin-top:8px"><button class="btn" data-approve>✓ Approve${d.send_when_approved ? ' and send' : ''}</button></p>` : ''}</div>` : ''}
+    ${d.approved && d.approved_by && !d.awaiting_approval ? html`<p class="small muted">Approved by ${d.approved_by}.</p>` : ''}
+    ${status ? html`<div class="card"><strong>${runLine(status)}</strong>${status.by ? html`<p class="small muted">Started by ${status.by}</p>` : ''}
+      <div class="row" style="margin-top:8px"><button class="btn secondary" data-report>☰ Report</button>${status.failed ? html`<button class="btn secondary" data-retry>↻ Send failed again</button>` : ''}</div>
+      <div data-report-box></div></div>` : ''}
+    ${sending ? html`<div class="banner ok">This campaign is sending, so it can't be changed until it finishes.</div>` : ''}
+    <fieldset ${editable ? '' : 'disabled'} style="border:0;padding:0;margin:0">
+    <div class="card">
+      <label for="cname">Name</label><input id="cname" maxlength="160" value="${d.name}" placeholder="Sunday service reminder">
+      ${templates.length ? html`<label for="tpl">Start from a template <span class="muted small">(optional)</span></label>
+        <select id="tpl"><option value="">Choose a template…</option>${templates.map(t => html`<option value="${t.key}">${t.data.name}</option>`)}</select>` : ''}
+      <label for="body">Message</label>
+      <textarea id="body" placeholder="Hi {first_name}, …">${d.template}</textarea>
+      <div class="row small muted"><span data-length></span><span>· Placeholders: {first_name} {name} {organization}</span></div>
+      <label>Send as</label>
+      <div class="chips" role="radiogroup">${[['sms', '✉ Text'], ['email', '@ Email'], ['both', 'Text and email']].map(([v, l]) => html`<button type="button" class="chip" role="radio" data-channel="${v}" aria-pressed="${(d.channel || 'sms') === v}">${l}</button>`)}</div>
+      <p class="small muted">Members who chose “App only” get it in Contacts++ instead.</p>
+    </div>
+    <div class="card">
+      <h2 style="margin-top:0">Who gets it <span class="muted small" data-count-people></span></h2>
+      ${lead ? html`<p class="small muted">As a unit lead you can send to your own units.</p>` : html`<div class="chips"><button type="button" class="chip" data-everyone aria-pressed="${Boolean(a0.everyone)}">★ Everyone in ${w.name}</button></div>`}
+      <label>Units</label><div class="chips" data-units><span class="muted small">Loading…</span></div>
+      ${lead ? '' : html`<label>Member types</label><div class="chips" data-types><span class="muted small">Loading…</span></div>
+        <label>Groups</label><div class="chips" data-groups>${groups.map(g => html`<button type="button" class="chip" data-group="${g.key}" aria-pressed="${(a0.groups || []).includes(g.key)}">👥 ${g.data.name} · ${(g.data.members || []).length}</button>`)}</div>
+        ${groups.length ? '' : html`<p class="muted small">No shared groups yet.${can(w, 'groups') ? html` <a href="${wsPath(id, '/groups/new')}" data-link>Make one</a>.` : ''}</p>`}
+        <details style="margin-top:10px" data-pick-details><summary><strong>Pick people</strong> <span class="muted small" data-picked></span></summary><div data-picker></div></details>`}
+    </div>
+    <div class="card">
+      <h2 style="margin-top:0">When</h2>
+      <div class="chips" role="radiogroup">
+        ${[['now', 'Send now'], ['once', 'Pick a date and time'], ['weekly', 'Repeat every week']].map(([v, l]) => html`<button type="button" class="chip" role="radio" data-when="${v}" aria-pressed="${(sch?.kind || 'now') === v}">${l}</button>`)}
+      </div>
+      <div data-once ${sch?.kind === 'once' ? '' : 'hidden'}><label for="at">Date and time</label><input id="at" type="datetime-local" value="${local(at)}"></div>
+      <div data-weekly ${sch?.kind === 'weekly' ? '' : 'hidden'}>
+        <label>Days</label><div class="chips">${WEEKDAYS.map((wd, i) => html`<button type="button" class="chip" data-day="${i + 1}" aria-pressed="${Boolean(sch?.kind === 'weekly' && (sch.weekdays || []).includes(i + 1))}">${wd}</button>`)}</div>
+        <div class="row"><div class="grow"><label for="time">Time</label><input id="time" type="time" value="${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}"></div>
+        <div class="grow"><label for="ends">Until <span class="muted small">(optional)</span></label><input id="ends" type="date" value="${sch?.ends_on || ''}"></div></div>
+        <p class="small muted">Times are ${sch?.zone || zone ? `${sch?.zone || zone} time` : 'your local time'}.</p>
+      </div>
+      ${existing && sch ? html`<label class="check" style="margin-top:12px"><input type="checkbox" id="enabled" ${d.enabled === false ? '' : 'checked'}> <span>On · uncheck to pause it</span></label>` : ''}
+    </div>
+    <div class="card"><h2 style="margin-top:0">Preview</h2><div class="preview" data-preview></div></div>
+    </fieldset>
+    <div class="row">
+      ${editable ? html`<button class="btn" data-save>${(sch?.kind || 'now') === 'now' ? '➤ Send now' : '✓ Save'}</button>` : ''}
+      ${existing && w.enabled ? html`<a class="btn secondary" href="${wsPath(id, `/campaigns/new?copy=${encodeURIComponent(key)}`)}" data-link>⧉ Duplicate</a>${sending ? '' : html`<button class="btn danger" data-delete>✕ Delete</button>`}` : ''}
+      <a class="btn secondary" href="${wsPath(id, '/campaigns')}" data-link>Cancel</a>
+    </div>`);
+
+  const units = new Set((a0.units || []).map(String)), types = new Set((a0.types || []).map(String)), chosenGroups = new Set(a0.groups || []);
+  // Names of what was picked (people, units, types, groups); people_names in older plans.
+  const savedNames = { ...(d.people_names || {}), ...(d.names || {}) };
+  const people = new Map((a0.people || []).map(p => [p, savedNames[p] || '']));
+  let everyone = Boolean(a0.everyone) && !lead, channel = d.channel || 'sms', mode = sch?.kind || 'now', lastCount = null;
+  const days = new Set(sch?.kind === 'weekly' ? (sch.weekdays || []).map(Number) : []);
+  const audience = () => lead
+    ? { everyone: false, units: sortedIds(units), types: [], groups: [], people: [] }
+    : { everyone, units: sortedIds(units), types: sortedIds(types), groups: sortedIds(chosenGroups), people: sortedIds(people.keys()) };
+  const chosenAny = a => a.everyone || a.units.length || a.types.length || a.groups.length || a.people.length;
+  let countTimer, countSeq = 0;
+  const recount = () => {
+    const el = $('[data-count-people]'), a = audience();
+    clearTimeout(countTimer); lastCount = null;
+    if (!chosenAny(a)) { el.textContent = '· no one yet'; return; }
+    el.textContent = '· counting…';
+    countTimer = setTimeout(async () => {
+      const mine = ++countSeq;
+      try {
+        const c = await wsApi(id, '/audience-count', { method: 'POST', body: { audience: a } });
+        if (mine !== countSeq) return;
+        lastCount = (c.members || 0) + (c.list || 0);
+        el.textContent = `· ${plural(lastCount, 'person', 'people')}${c.list ? ` (${c.members} ${c.members === 1 ? 'member' : 'members'}, ${c.list} on the list)` : ''}`;
+      } catch { if (mine === countSeq) el.textContent = ''; }
+    }, 400);
+  };
+  const update = () => {
+    const body = $('#body').value;
+    $('[data-length]').textContent = `${body.length} characters · ${segments(body || ' ')} SMS part(s)`;
+    $('[data-preview]').textContent = body
+      ? body.replace(/\{first_name\}/g, 'Ada').replace(/\{name\}/g, 'Ada Obi').replace(/\{organization\}/g, w.name).trim()
+      : 'Write a message to see what people get.';
+    const picked = $('[data-picked]'); if (picked) picked.textContent = people.size ? `· ${people.size} picked` : '';
+  };
+  const chip = (attr, set, item) => html`<button type="button" class="chip" ${raw(attr)}="${item.id}" aria-pressed="${set.has(String(item.id))}">${item.name}</button>`.s;
+  let dirNow = null;
+  /** id → name for everything the audience names, so every manager's app can show it. */
+  const pickedNames = a => {
+    const out = {};
+    const known = id => savedNames[id] || '';
+    for (const u of a.units) out[u] = dirNow?.units.find(x => String(x.id) === u)?.name || known(u);
+    for (const t of a.types) out[t] = dirNow?.types.find(x => String(x.id) === t)?.name || known(t);
+    for (const g of a.groups) out[g] = rs.get('group', g)?.data?.name || known(g);
+    for (const p of a.people) out[p] = people.get(p) || known(p);
+    return Object.fromEntries(Object.entries(out).filter(([, v]) => v));
+  };
+  const drawDir = dir => {
+    if (!dir) return;
+    dirNow = dir;
+    const unitList = lead ? dir.units.filter(u => (w.units || []).map(String).includes(String(u.id))) : dir.units;
+    $('[data-units]').innerHTML = unitList.map(u => chip('data-unit', units, u)).join('') || html`<span class="muted small">No units.</span>`.s;
+    const t = $('[data-types]'); if (t) t.innerHTML = dir.types.map(x => chip('data-type', types, x)).join('') || html`<span class="muted small">No member types.</span>`.s;
+  };
+  drawDir(wsDirectory.get(id));
+  wsDirectory.load(id).then(drawDir).catch(e => toast(e.message));
+
+  const card = $('[data-units]').closest('.card');
+  card.addEventListener('click', ev => {
+    const b = ev.target.closest('button'); if (!b || b.closest('[data-picker]')) return;
+    const toggle = (set, v) => { set.has(v) ? set.delete(v) : set.add(v); b.setAttribute('aria-pressed', String(set.has(v))); };
+    if (b.dataset.unit) toggle(units, b.dataset.unit);
+    else if (b.dataset.type) toggle(types, b.dataset.type);
+    else if (b.dataset.group) toggle(chosenGroups, b.dataset.group);
+    else if (b.hasAttribute('data-everyone')) { everyone = !everyone; b.setAttribute('aria-pressed', String(everyone)); }
+    else return;
+    recount();
+  });
+  const pickerBox = $('[data-picker]');
+  if (pickerBox) {
+    const start = wsPeoplePicker(pickerBox, id, people, () => { update(); recount(); }, { disabled: !editable });
+    $('[data-pick-details]').addEventListener('toggle', ev => { if (ev.target.open) start?.(); });
+  }
+  const form = $('fieldset');
+  form.addEventListener('input', update);
+  $('#tpl')?.addEventListener('change', ev => {
+    const t = rs.get('template', ev.target.value); if (!t) return;
+    if ($('#body').value.trim() && !confirm('Replace the message with this template?')) { ev.target.value = ''; return; }
+    $('#body').value = t.data.body || ''; ev.target.value = ''; update();
+  });
+  form.querySelectorAll('[data-channel]').forEach(b => b.addEventListener('click', () => {
+    channel = b.dataset.channel; form.querySelectorAll('[data-channel]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+  }));
+  form.querySelectorAll('[data-when]').forEach(b => b.addEventListener('click', () => {
+    mode = b.dataset.when;
+    form.querySelectorAll('[data-when]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    $('[data-once]').hidden = mode !== 'once'; $('[data-weekly]').hidden = mode !== 'weekly';
+    const save = $('[data-save]'); if (save) save.textContent = mode === 'now' ? '➤ Send now' : '✓ Save';
+  }));
+  form.querySelectorAll('[data-day]').forEach(b => b.addEventListener('click', () => {
+    const i = Number(b.dataset.day); days.has(i) ? days.delete(i) : days.add(i); b.setAttribute('aria-pressed', String(days.has(i)));
+  }));
+  update(); recount();
+
+  $('[data-save]')?.addEventListener('click', async ev => {
+    const name = $('#cname').value.trim(), template = $('#body').value.trim(), a = audience();
+    if (!name) return toast('Give the campaign a name.');
+    if (!template) return toast('Write a message first.');
+    if (!chosenAny(a)) return toast(lead ? 'Pick at least one of your units.' : 'Choose who gets it: everyone, units, member types, groups or people.');
+    let schedule = null;
+    if (mode === 'once') {
+      const v = $('#at').value; if (!v) return toast('Pick a date and time.');
+      const t = new Date(v); if (t.getTime() < Date.now() - 60000) return toast('Pick a time in the future, or choose Send now.');
+      schedule = { kind: 'once', at: t.toISOString() };
+    } else if (mode === 'weekly') {
+      if (!days.size) return toast('Pick at least one day.');
+      const [hh, mm] = ($('#time').value || '09:00').split(':').map(Number);
+      schedule = { kind: 'weekly', weekdays: [...days].sort(), minute_of_day: hh * 60 + mm, ends_on: $('#ends').value || null, ...(zone ? { zone } : {}) };
+    }
+    if (mode === 'now' && !confirm(`Send “${name}” to ${lastCount == null ? 'everyone chosen' : plural(lastCount, 'person', 'people')} now?`)) return;
+    // An approval holds only while the message and the people stay the same.
+    const keep = existing && d.approved && d.template === template && sameJson(d.audience, a) ? { approved: true, approved_by: d.approved_by } : {};
+    const data = {
+      ...(({ people_names, ...rest }) => rest)(stripApproval(d)), ...keep, name, template, channel, audience: a,
+      names: pickedNames(a),
+      schedule, enabled: mode === 'now' ? false : ($('#enabled') ? $('#enabled').checked : true), updated_at: new Date().toISOString(),
+    };
+    const k = key || crypto.randomUUID();
+    ev.target.disabled = true;
+    try {
+      await rs.push([{ kind: 'campaign_plan', key: k, data }]);
+      if (mode === 'now') {
+        const r = await wsApi(id, `/campaigns/${encodeURIComponent(k)}/send`, { method: 'POST', body: {} });
+        toast(r.awaiting_approval ? 'Saved. It sends as soon as an admin approves it.' : `Sending to ${plural(r.recipients || 0, 'person', 'people')}.`);
+        await rs.refresh().catch(() => {});
+      } else {
+        toast(rs.get('campaign_plan', k)?.data?.awaiting_approval ? 'Saved. It goes on once an admin approves it.' : 'Saved. Contacts++ sends it at the time you chose.');
+      }
+      go(wsPath(id, `/campaigns/${encodeURIComponent(k)}`), Boolean(key));
+    } catch (e) { ev.target.disabled = false; toast(e.message); if (!key && rs.get('campaign_plan', k)) go(wsPath(id, `/campaigns/${encodeURIComponent(k)}`), true); }
+  });
+  $('[data-approve]')?.addEventListener('click', async ev => {
+    ev.target.disabled = true;
+    try {
+      const r = await wsApi(id, `/campaigns/${encodeURIComponent(key)}/approve`, { method: 'POST', body: {} });
+      toast(r.run_id ? 'Approved and sending.' : 'Approved.');
+      await rs.refresh().catch(() => {});
+      route({ keepScroll: true });
+    } catch (e) { ev.target.disabled = false; toast(e.message); }
+  });
+  $('[data-report]')?.addEventListener('click', async ev => {
+    const box = $('[data-report-box]');
+    box.innerHTML = html`<p class="loading">Loading the report…</p>`.s;
+    try {
+      const { report } = await wsApi(id, `/campaigns/${encodeURIComponent(key)}/report`);
+      if (!report) { box.innerHTML = html`<p class="muted small">No report yet.</p>`.s; return; }
+      const t = report.texts || {}, e = report.emails || {};
+      const failed = (t.failed || 0) + (e.failed || 0);
+      box.innerHTML = html`<ul class="small" style="margin:10px 0 0;padding-left:18px">
+        <li>Texts: ${t.sent || 0} sent${t.delivered ? ` (${t.delivered} delivered)` : ''}${t.sending ? ` · ${t.sending} sending` : ''}${t.waiting ? ` · ${t.waiting} waiting` : ''}${t.failed ? ` · ${t.failed} failed` : ''}${t.held ? ` · ${t.held} held back` : ''}${t.opted_out ? ` · ${t.opted_out} opted out` : ''}</li>
+        <li>Emails: ${e.sent || 0} sent${e.failed ? ` · ${e.failed} failed` : ''}</li></ul>
+        ${failed && !$('[data-retry]') ? html`<p><button class="btn secondary" data-retry>↻ Send ${failed} failed again</button></p>` : ''}`.s;
+      $('[data-retry]', box)?.addEventListener('click', retry);
+    } catch (err) { box.innerHTML = html`<p class="error small">${err.message}</p>`.s; }
+    ev.target.textContent = '↻ Refresh report';
+  });
+  async function retry(ev) {
+    ev.target.disabled = true;
+    try {
+      const r = await wsApi(id, `/campaigns/${encodeURIComponent(key)}/retry`, { method: 'POST', body: {} });
+      toast(r.retrying ? `${plural(r.retrying, 'message is', 'messages are')} being sent again.` : 'Nothing failed to send again.');
+    } catch (e) { ev.target.disabled = false; toast(e.message); }
+  }
+  $('[data-retry]')?.addEventListener('click', retry);
+  $('[data-delete]')?.addEventListener('click', async () => {
+    if (!confirm(`Delete “${d.name}” for everyone in ${w.name}? What was sent stays sent.`)) return;
+    try { await rs.push([{ kind: 'campaign_plan', key, deleted: true }]); toast('Deleted.'); go(wsPath(id, '/campaigns'), true); }
+    catch (e) { toast(e.message); }
+  });
+  rs.refresh().catch(() => {});
+}
+
+// ----- groups -----
+async function viewWsGroups(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'groups')) return wsNotForRole(w, 'groups');
+  const rs = wsRecords(id), groups = rs.list('group').sort(byName);
+  render(html`${wsHeader(w, html`Groups <span class="muted small">${groups.length}</span>`, w.enabled ? html`<a class="btn" href="${wsPath(id, '/groups/new')}" data-link>＋ New group</a>` : '')}
+    <p class="muted">Shared groups of members and people on ${w.name}'s list, for campaigns.</p>
+    <div class="card"><ul class="list">${groups.map(g => html`<li><a class="item" href="${wsPath(id, `/groups/${encodeURIComponent(g.key)}`)}" data-link><span class="avatar">👥</span>
+      <span class="grow"><strong class="ellipsis">${g.data.name}</strong><br><span class="small muted">${plural((g.data.members || []).length, 'person', 'people')}${g.updated_by ? ` · by ${g.updated_by}` : ''}</span></span><span aria-hidden="true">›</span></a></li>`)}
+      ${groups.length ? '' : html`<li class="muted">No shared groups yet.</li>`}</ul></div>`);
+  wsSyncThenRedraw(id);
+}
+
+async function viewWsGroup(id, key) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'groups')) return wsNotForRole(w, 'groups');
+  const rs = wsRecords(id), isNew = key === 'new', g = isNew ? null : rs.get('group', key);
+  const back = html`<p><a href="${wsPath(id, '/groups')}" data-link>‹ Groups</a></p>`;
+  if (!isNew && !g) { render(html`${back}<div class="banner">This group was deleted.</div>`); return; }
+  const editable = w.enabled;
+  const members = new Map((g?.data?.members || []).map(m => [m, g.data.names?.[m] || '']));
+  render(html`${back}<p class="small muted">${w.name}</p><h1>${isNew ? 'New group' : g.data.name}</h1>
+    ${g?.updated_by ? html`<p class="small muted">Last changed by ${g.updated_by} · ${when(g.updated_at)}</p>` : ''}
+    <fieldset ${editable ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="card">
+      <label for="gname">Name</label><input id="gname" maxlength="120" value="${g?.data?.name || ''}" placeholder="Welcome team">
+      <label>People <span class="muted small" data-n></span></label><div data-picker></div></div></fieldset>
+    <div class="row">${editable ? html`<button class="btn" data-save>✓ Save</button>` : ''}
+      ${!isNew && editable ? html`<button class="btn danger" data-del>✕ Delete group</button>` : ''}
+      <a class="btn secondary" href="${wsPath(id, '/groups')}" data-link>Cancel</a></div>`);
+  const count = () => { $('[data-n]').textContent = `· ${members.size}`; };
+  const start = wsPeoplePicker($('[data-picker]'), id, members, count, { disabled: !editable });
+  start?.(); count();
+  $('[data-save]')?.addEventListener('click', async ev => {
+    const name = $('#gname').value.trim(); if (!name) return toast('Give the group a name.');
+    const k = isNew ? crypto.randomUUID() : key;
+    ev.target.disabled = true;
+    try {
+      await rs.push([{ kind: 'group', key: k, data: { ...(g?.data || {}), name, members: sortedIds(members.keys()), names: Object.fromEntries(members) } }]);
+      toast('Saved.'); go(wsPath(id, '/groups'));
+    } catch (e) { ev.target.disabled = false; toast(e.message); }
+  });
+  $('[data-del]')?.addEventListener('click', async () => {
+    if (!confirm(`Delete the group ${g.data.name} for everyone in ${w.name}? The people in it stay.`)) return;
+    try { await rs.push([{ kind: 'group', key, deleted: true }]); toast('Deleted.'); go(wsPath(id, '/groups'), true); } catch (e) { toast(e.message); }
+  });
+}
+
+// ----- templates -----
+async function viewWsTemplates(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'templates')) return wsNotForRole(w, 'templates');
+  const rs = wsRecords(id), list = rs.list('template').sort(byName);
+  render(html`${wsHeader(w, html`Templates <span class="muted small">${list.length}</span>`, w.enabled ? html`<a class="btn" href="${wsPath(id, '/templates/new')}" data-link>＋ New template</a>` : '')}
+    <p class="muted">Messages ${w.name}'s managers reuse in campaigns.</p>
+    <div class="card"><ul class="list">${list.map(t => html`<li><a class="item" href="${wsPath(id, `/templates/${encodeURIComponent(t.key)}`)}" data-link><span class="avatar">❏</span>
+      <span class="grow"><strong class="ellipsis">${t.data.name}</strong><br><span class="small muted ellipsis">${t.data.body || ''}</span></span><span aria-hidden="true">›</span></a></li>`)}
+      ${list.length ? '' : html`<li class="muted">No templates yet.</li>`}</ul></div>`);
+  wsSyncThenRedraw(id);
+}
+
+async function viewWsTemplate(id, key) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'templates')) return wsNotForRole(w, 'templates');
+  const rs = wsRecords(id), isNew = key === 'new', t = isNew ? null : rs.get('template', key);
+  const back = html`<p><a href="${wsPath(id, '/templates')}" data-link>‹ Templates</a></p>`;
+  if (!isNew && !t) { render(html`${back}<div class="banner">This template was deleted.</div>`); return; }
+  render(html`${back}<p class="small muted">${w.name}</p><h1>${isNew ? 'New template' : t.data.name}</h1>
+    ${t?.updated_by ? html`<p class="small muted">Last changed by ${t.updated_by} · ${when(t.updated_at)}</p>` : ''}
+    <fieldset ${w.enabled ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="card">
+      <label for="tname">Name</label><input id="tname" maxlength="120" value="${t?.data?.name || ''}" placeholder="Service reminder">
+      <label for="tbody">Message</label><textarea id="tbody" placeholder="Hi {first_name}, …">${t?.data?.body || ''}</textarea>
+      <p class="small muted">Placeholders: {first_name} {name} {organization}</p></div></fieldset>
+    <div class="row">${w.enabled ? html`<button class="btn" data-save>✓ Save</button>` : ''}
+      ${!isNew && w.enabled ? html`${can(w, 'campaigns') ? html`<a class="btn secondary" href="${wsPath(id, '/campaigns/new')}" data-link>✉ New campaign</a>` : ''}<button class="btn danger" data-del>✕ Delete</button>` : ''}
+      <a class="btn secondary" href="${wsPath(id, '/templates')}" data-link>Cancel</a></div>`);
+  $('[data-save]')?.addEventListener('click', async ev => {
+    const name = $('#tname').value.trim(), body = $('#tbody').value.trim();
+    if (!name) return toast('Give the template a name.');
+    if (!body) return toast('Write the message first.');
+    ev.target.disabled = true;
+    try { await rs.push([{ kind: 'template', key: isNew ? crypto.randomUUID() : key, data: { ...(t?.data || {}), name, body } }]); toast('Saved.'); go(wsPath(id, '/templates')); }
+    catch (e) { ev.target.disabled = false; toast(e.message); }
+  });
+  $('[data-del]')?.addEventListener('click', async () => {
+    if (!confirm(`Delete the template ${t.data.name} for everyone in ${w.name}?`)) return;
+    try { await rs.push([{ kind: 'template', key, deleted: true }]); toast('Deleted.'); go(wsPath(id, '/templates'), true); } catch (e) { toast(e.message); }
+  });
+}
+
+// ----- inbox: replies to the organisation's texts (kept in memory only) -----
+const wsInbox = {};
+async function viewWsInbox(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'inbox')) return wsNotForRole(w, 'the inbox');
+  render(html`${wsHeader(w, 'Inbox')}
+    <p class="muted">Replies to ${w.name}'s texts, shared by its linked phones. Answers go from the same phone.</p>
+    <div class="card"><ul class="list" data-list></ul></div><p><button class="btn secondary" data-more hidden>↓ Show older</button></p>`);
+  const cache = wsInbox[id] ??= { threads: null, next: null };
+  const row = t => html`<li><a class="item" href="${wsPath(id, `/inbox/${t.id}`)}" data-link><span class="avatar">${initials(t.name || '#')}</span>
+    <span class="grow"><strong class="ellipsis">${t.name || t.phone || 'Unknown number'}</strong><br><span class="small muted ellipsis">${t.last_direction === 'out' ? 'Answered: ' : ''}${t.last}</span></span>
+    <span class="small muted">${when(t.last_at)}</span>${t.unread ? html` <span class="tag" aria-label="${t.unread} new">${t.unread}</span>` : ''}</a></li>`.s;
+  const draw = () => {
+    $('[data-list]').innerHTML = cache.threads.map(row).join('') || html`<li class="muted">No replies yet. When people answer ${w.name}'s texts, their replies arrive here.</li>`.s;
+    $('[data-more]').hidden = !cache.next;
+  };
+  if (cache.threads) draw(); else $('[data-list]').innerHTML = html`<li class="loading">Loading…</li>`.s;
+  try {
+    const d = await wsApi(id, '/inbox');
+    cache.threads = d.threads || []; cache.next = d.next_before;
+    w.unread = cache.threads.reduce((n, t) => n + (t.unread || 0), 0) || w.unread; workspaces.save();
+    draw();
+  } catch (e) { if (!cache.threads) $('[data-list]').innerHTML = html`<li class="muted">${e.message}</li>`.s; else toast(e.message); }
+  $('[data-more]').addEventListener('click', async ev => {
+    ev.target.disabled = true;
+    try {
+      const d = await wsApi(id, `/inbox?before=${encodeURIComponent(cache.next)}`);
+      cache.threads.push(...(d.threads || [])); cache.next = d.next_before; draw();
+    } catch (e) { toast(e.message); }
+    ev.target.disabled = false;
+  });
+}
+
+async function viewWsThread(id, thread) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'inbox')) return wsNotForRole(w, 'the inbox');
+  const known = wsInbox[id]?.threads?.find(t => t.id === thread);
+  render(html`<p><a href="${wsPath(id, '/inbox')}" data-link>‹ Inbox</a></p><p class="small muted">${w.name}</p><h1 data-title>${known?.name || known?.phone || 'Conversation'}</h1>
+    <div class="card chat"><div class="msgs" data-msgs><p class="loading">Loading…</p></div>
+    <form class="row" data-form style="margin-top:12px"><textarea class="grow" id="reply" rows="1" maxlength="1000" style="min-height:44px" placeholder="Answer by text" aria-label="Answer"></textarea><button class="btn">➤ Send</button></form>
+    <p class="small muted">Goes as a text from ${w.name}'s linked phone.</p></div>`);
+  let messages = [], pending = [], timer;
+  const STATUS = { queued: 'Waiting for the phone', claimed: 'On the phone', sent: 'Sent', delivered: 'Delivered', failed: 'Not sent', received: '' };
+  const draw = () => {
+    const box = $('[data-msgs]'); if (!box) return;
+    const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+    box.innerHTML = [...messages, ...pending].map(m => html`<div class="bubble ${m.direction === 'out' ? 'mine' : ''} ${m.pending ? 'pending' : ''}">
+      <div>${m.body}</div><div class="small muted">${m.by ? `${m.by} · ` : ''}${when(m.at)}${m.pending ? ' · Sending…' : m.failed ? ' · Not sent' : STATUS[m.status] ? ` · ${STATUS[m.status]}` : ''}</div></div>`.s).join('')
+      || html`<p class="muted">Nothing here yet.</p>`.s;
+    if (atBottom || !box.dataset.ready) { box.scrollTop = box.scrollHeight; box.dataset.ready = '1'; }
+  };
+  const load = async () => {
+    const d = await wsApi(id, `/inbox/${thread}`);
+    messages = d.messages || [];
+    $('[data-title]').textContent = d.name || d.phone || 'Conversation';
+    // Opening it marks it read: the badge drops at once.
+    const t = wsInbox[id]?.threads?.find(x => x.id === thread);
+    if (t?.unread) { w.unread = Math.max(0, (w.unread || 0) - t.unread); t.unread = 0; workspaces.save(); }
+    draw();
+  };
+  try { await load(); }
+  catch (e) { $('[data-msgs]').innerHTML = html`<p class="muted">${e.status === 404 ? 'This conversation isn’t here any more.' : e.message}</p>`.s; return; }
+  const path = location.pathname;
+  timer = setInterval(() => { if (location.pathname !== path) return clearInterval(timer); if (!document.hidden) load().catch(() => {}); }, 10000);
+  const send = async () => {
+    const body = $('#reply').value.trim(); if (!body) return;
+    const p = { body, direction: 'out', at: new Date().toISOString(), pending: true, by: me()?.display_name };
+    pending.push(p); $('#reply').value = ''; draw();
+    try {
+      await wsApi(id, `/inbox/${thread}`, { method: 'POST', body: { body } });
+      pending = pending.filter(x => x !== p);
+      await load().catch(() => {});
+    } catch (e) { p.pending = false; p.failed = true; draw(); toast(e.message); $('#reply').value ||= body; }
+  };
+  $('[data-form]').addEventListener('submit', ev => { ev.preventDefault(); send(); });
+  $('#reply').addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); } });
+}
+
+// ----- activity: who did what -----
+const ACTION_WORD = { created: 'added', edited: 'changed', deleted: 'deleted', sent: 'sent', approved: 'approved', replied: 'answered' };
+const KIND_WORD = { campaign_plan: 'the campaign', group: 'the group', template: 'the template', setting: 'the', conversation: '' };
+async function viewWsActivity(id) {
+  const w = await wsGate(id); if (!w) return;
+  render(html`${wsHeader(w, 'Activity')}<p class="muted">Who changed or sent what in ${w.name}'s Messages++, newest first.</p>
+    <div class="card"><ul class="list" data-list><li class="loading">Loading…</li></ul></div><p><button class="btn secondary" data-more hidden>↓ Show older</button></p>`);
+  let before = null, first = true;
+  const link = a => {
+    if (a.kind === 'campaign_plan' && a.action !== 'deleted' && can(w, 'campaigns')) return wsPath(id, `/campaigns/${encodeURIComponent(a.key)}`);
+    if (a.kind === 'group' && a.action !== 'deleted' && can(w, 'groups')) return wsPath(id, `/groups/${encodeURIComponent(a.key)}`);
+    if (a.kind === 'template' && a.action !== 'deleted' && can(w, 'templates')) return wsPath(id, `/templates/${encodeURIComponent(a.key)}`);
+    if (a.kind === 'conversation' && can(w, 'inbox') && /^[a-f0-9]{64}$/.test(a.key || '')) return wsPath(id, `/inbox/${a.key}`);
+    return null;
+  };
+  const row = a => {
+    const text = `${a.by || 'Contacts++'} ${ACTION_WORD[a.action] || a.action} ${KIND_WORD[a.kind] ?? ''} ${a.name ? `“${a.name}”` : ''}`.replace(/\s+/g, ' ').trim();
+    const href = link(a);
+    const inner = html`<span class="avatar">${initials(a.by || 'C')}</span><span class="grow"><span>${text}</span><br><span class="small muted">${when(a.at)}</span></span>${href ? raw('<span aria-hidden="true">›</span>') : ''}`;
+    return (href ? html`<li><a class="item" href="${href}" data-link>${inner}</a></li>` : html`<li>${inner}</li>`).s;
+  };
+  const load = async () => {
+    try {
+      const d = await wsApi(id, `/activity${before ? `?before=${encodeURIComponent(before)}` : ''}`);
+      if (first) $('[data-list]').innerHTML = '';
+      $('[data-list]').insertAdjacentHTML('beforeend', (d.activity || []).map(row).join('') || (first ? html`<li class="muted">Nothing yet.</li>`.s : ''));
+      first = false; before = d.next_before; $('[data-more]').hidden = !before;
+    } catch (e) { if (first) $('[data-list]').innerHTML = html`<li class="muted">${e.message}</li>`.s; else toast(e.message); }
+  };
+  $('[data-more]').addEventListener('click', load);
+  await load();
+}
+
+// ----- settings: turn on, approval, birthday wishes (admins) -----
+async function viewWsSettings(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (!can(w, 'settings')) return wsNotForRole(w, 'settings');
+  const rs = wsRecords(id);
+  const bday = rs.get('setting', 'birthdays')?.data || { enabled: false, template: 'Happy birthday, {first_name}! From all of us at {organization}.', hour: 9 };
+  render(html`<p class="small muted">${w.name} · Admin</p><h1>Settings</h1>
+    ${w.premium ? '' : html`<div class="banner">The shared workspace is part of Contacts++ Premium for your organisation. <a href="${CONTACTS_WEB}/plans" rel="noopener">See plans</a></div>`}
+    <div class="card">
+      <label class="check"><input type="checkbox" data-set="enabled" ${w.enabled ? 'checked' : ''} ${w.premium || w.enabled ? '' : 'disabled'}>
+        <span><strong>Shared workspace</strong><br><span class="small muted">Managers share campaigns, groups, templates and replies here and in Messages++ on their phones.</span></span></label>
+      <label class="check"><input type="checkbox" data-set="approval" ${w.approval ? 'checked' : ''}>
+        <span><strong>Approval</strong><br><span class="small muted">Campaigns from managers who aren't admins wait for an admin to approve them.</span></span></label>
+      <p class="small muted">${plural(w.phones || 0, 'phone is', 'phones are')} linked to send ${w.name}'s texts.</p>
+    </div>
+    <div class="card"><h2 style="margin-top:0">Birthday wishes</h2>
+      <fieldset ${w.enabled ? '' : 'disabled'} style="border:0;padding:0;margin:0">
+      <label class="check"><input type="checkbox" id="benabled" ${bday.enabled ? 'checked' : ''}> <span>Wish members happy birthday on the day, when they share their birthday with ${w.name}</span></label>
+      <label for="bbody">Message</label><textarea id="bbody" style="min-height:80px">${bday.template || ''}</textarea>
+      <p class="small muted">Placeholders: {first_name} {name} {organization}</p>
+      <label for="bhour">Time of day <span class="muted small">(Lagos time, WAT)</span></label><select id="bhour">${Array.from({ length: 24 }, (_, h) => html`<option value="${h}" ${Number(bday.hour ?? 9) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`)}</select>
+      <p><button class="btn" data-bsave>✓ Save birthday wishes</button></p></fieldset>
+    </div>
+    <p><a class="btn secondary" href="${wsPath(id)}" data-link>‹ Back to the workspace</a></p>`);
+  view().querySelectorAll('[data-set]').forEach(box => box.addEventListener('change', async () => {
+    const field = box.dataset.set, value = box.checked;
+    if (field === 'enabled' && !value && !confirm(`Turn off ${w.name}'s shared workspace? Scheduled campaigns stop until it's on again.`)) { box.checked = true; return; }
+    box.disabled = true;
+    try {
+      const { workspace } = await wsApi(id, '', { method: 'PUT', body: { [field]: value } });
+      workspaces.put(workspace?.id ? workspace : { ...w, [field]: value });
+      toast(field === 'enabled' ? (value ? 'The shared workspace is on.' : 'The shared workspace is off.') : (value ? 'Approval is on.' : 'Approval is off.'));
+      route({ keepScroll: true });
+    } catch (e) {
+      box.checked = !value; box.disabled = false;
+      toast(e.status === 402 ? 'The shared workspace needs Contacts++ Premium for your organisation.' : e.message);
+    }
+  }));
+  $('[data-bsave]')?.addEventListener('click', async ev => {
+    const template = $('#bbody').value.trim();
+    if ($('#benabled').checked && !template) return toast('Write the birthday message first.');
+    ev.target.disabled = true;
+    try { await rs.push([{ kind: 'setting', key: 'birthdays', data: { enabled: $('#benabled').checked, template, hour: Number($('#bhour').value) } }]); toast('Saved.'); }
+    catch (e) { toast(e.message); }
+    ev.target.disabled = false;
+  });
+}
+
+/** A workspace's first page: campaigns, or groups for membership managers. */
+async function viewWsHome(id) {
+  const w = await wsGate(id); if (!w) return;
+  if (can(w, 'campaigns')) return viewWsCampaigns(id);
+  currentTab = 'ws-groups';
+  return viewWsGroups(id);
+}
+
 // ---------- router ----------
 const routes = [
-  [/^\/app\/?$/, () => go('/app/campaigns', true)],
+  // The workspace chosen last time, if it's still open to this person; else their own.
+  [/^\/app\/?$/, () => { const last = store.get('mpw_ws_current'); go(last && workspaces.get(last) ? wsPath(last) : '/app/campaigns', true); }],
   [/^\/app\/campaigns$/, () => viewCampaigns(), 'campaigns'],
   [/^\/app\/campaigns\/new$/, (m, q) => viewCampaign(null, q), 'campaigns'],
   [/^\/app\/campaigns\/([\w-]{1,80})$/, (m, q) => viewCampaign(m[1], q), 'campaigns'],
@@ -1162,23 +1947,58 @@ const routes = [
   [/^\/app\/people$/, () => viewPeople(), 'people'],
   [/^\/app\/backup$/, () => viewBackup(), 'backup'],
   [/^\/app\/developers$/, () => viewDevelopers(), 'developers'],
+  // Organisation workspaces.
+  [new RegExp(`^/app/workspaces/(${WS_RE})$`), m => viewWsHome(m[1]), 'ws-campaigns'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/campaigns$`), m => viewWsCampaigns(m[1]), 'ws-campaigns'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/campaigns/new$`), (m, q) => viewWsCampaign(m[1], null, q), 'ws-campaigns'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/campaigns/([\\w-]{1,80})$`), (m, q) => viewWsCampaign(m[1], m[2], q), 'ws-campaigns'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/inbox$`), m => viewWsInbox(m[1]), 'ws-inbox'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/inbox/([a-f0-9]{64})$`), m => viewWsThread(m[1], m[2]), 'ws-inbox'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/groups$`), m => viewWsGroups(m[1]), 'ws-groups'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/groups/([\\w-]{1,80})$`), m => viewWsGroup(m[1], m[2]), 'ws-groups'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/templates$`), m => viewWsTemplates(m[1]), 'ws-templates'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/templates/([\\w-]{1,80})$`), m => viewWsTemplate(m[1], m[2]), 'ws-templates'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/activity$`), m => viewWsActivity(m[1]), 'ws-activity'],
+  [new RegExp(`^/app/workspaces/(${WS_RE})/settings$`), m => viewWsSettings(m[1]), 'ws-settings'],
+  // Deep links: messagesplus://messages/workspaces/{id}[/inbox/{thread}] as
+  // /app/messages/workspaces/{id}[/inbox/{thread}] (the app's path, under /app).
+  [new RegExp(`^/app/messages/workspaces/(${WS_RE})(/inbox/[a-f0-9]{64})?$`), m => go(wsPath(m[1], m[2] || ''), true)],
+  // Or the link itself: /app/open?link=messagesplus://messages/workspaces/…
+  [/^\/app\/open$/, (m, q) => go(appLinkToPath(q.get('link')), true)],
 ];
+/** A messagesplus:// link as a page of this web app (unknown links: Campaigns). */
+function appLinkToPath(link) {
+  let u; try { u = new URL(String(link || '')); } catch { return '/app/campaigns'; }
+  if (u.protocol !== 'messagesplus:') return '/app/campaigns';
+  const path = `/${u.host}${u.pathname}`.replace(/\/+$/, '');
+  const ws = path.match(new RegExp(`^/messages/workspaces/(${WS_RE})(/inbox/[a-f0-9]{64})?$`));
+  return ws ? wsPath(ws[1], ws[2] || '') : '/app/campaigns';
+}
+let currentTab = null;
+function markTabs() {
+  document.querySelectorAll('[data-tab]').forEach(a => { if (a.dataset.tab === currentTab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+}
 function go(path, replace = false) {
   replace ? history.replaceState(null, '', path) : history.pushState(null, '', path);
   route();
 }
-async function route() {
+async function route({ keepScroll = false } = {}) {
   const signedIn = session.signedIn;
-  document.querySelector('.tabs').hidden = !signedIn;
+  // Your own Messages++ and an organisation's have their own tabs, never mixed.
+  const ws = signedIn ? currentWs() : null;
+  document.querySelector('[data-tabs="main"]').hidden = !signedIn || Boolean(ws);
+  document.querySelector('[data-tabs="workspace"]').hidden = !ws;
+  if (ws) drawWsTabs(workspaces.get(ws));
   document.querySelector('[data-signout]').hidden = !signedIn;
+  drawSwitcher();
   if (!signedIn) return autoSignIn();
   const path = location.pathname.replace(/\/+$/, '') || '/app';
   for (const [re, fn, tab] of routes) {
     const m = path.match(re);
     if (!m) continue;
-    document.querySelectorAll('[data-tab]').forEach(a => { if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
-    view().focus({ preventScroll: true });
-    window.scrollTo(0, 0);
+    currentTab = tab;
+    markTabs();
+    if (!keepScroll) { view().focus({ preventScroll: true }); window.scrollTo(0, 0); }
     try { await fn(m, new URLSearchParams(location.search)); } catch (e) { render(html`<div class="banner">${e.message}</div>`); }
     return;
   }
@@ -1191,7 +2011,12 @@ document.addEventListener('click', ev => {
   ev.preventDefault();
   go(a.getAttribute('href'));
 });
-window.addEventListener('popstate', route);
+window.addEventListener('popstate', () => route());
+document.querySelector('[data-ws-switch]')?.addEventListener('change', ev => {
+  const id = ev.target.value;
+  store.set('mpw_ws_current', id);
+  go(id ? wsPath(id) : '/app/campaigns');
+});
 document.querySelector('[data-signout]').addEventListener('click', () => { if (confirm('Sign out of Messages++ on this browser?')) signOut(); });
 
 (async function start() {
@@ -1213,6 +2038,17 @@ document.querySelector('[data-signout]').addEventListener('click', () => { if (c
       if (document.hidden || !session.signedIn) return;
       const before = records.cursor;
       records.refresh().then(() => { if (records.cursor !== before && /\/app\/campaigns$/.test(location.pathname)) route(); }).catch(() => {});
+      // The open organisation workspace keeps up too (its own cursor).
+      const ws = currentWs();
+      if (ws && workspaces.get(ws)) wsSyncThenRedraw(ws);
     }, 20000);
+    // Organisations this person manages: the switcher, and unread and approval badges.
+    const refreshWorkspaces = () => workspaces.refresh().then(() => {
+      const ws = currentWs();
+      if (ws) drawWsTabs(workspaces.get(ws));
+      markTabs();
+    }).catch(() => {});
+    refreshWorkspaces();
+    setInterval(() => { if (!document.hidden && session.signedIn) refreshWorkspaces(); }, 60000);
   }
 })();

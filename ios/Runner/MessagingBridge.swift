@@ -22,6 +22,9 @@ final class MessagingBridge: NSObject, MFMessageComposeViewControllerDelegate {
                 }
             case "setReminders":
                 MessagingBridge.setReminders(call.arguments as? [[String: Any]] ?? [], result)
+            case "timeZone":
+                // The phone's IANA time zone ("Africa/Lagos"), for schedules set here.
+                result(TimeZone.current.identifier)
             default: result(FlutterMethodNotImplemented)
             }
         }

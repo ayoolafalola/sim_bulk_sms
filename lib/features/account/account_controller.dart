@@ -9,6 +9,8 @@ import '../../app/providers.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/contacts_plus/messages_push_service.dart';
+import '../organizations/organization_links.dart';
+import '../organizations/organizations_controller.dart';
 
 /// One Contacts++ session for the whole app. Overridden in tests.
 final contactsPlusAuthProvider = Provider<ContactsPlusAuth>((ref) => ContactsPlusAuth());
@@ -25,9 +27,27 @@ class AccountController extends AsyncNotifier<ContactsPlusAccount?> {
   @override
   Future<ContactsPlusAccount?> build() async {
     _changes?.cancel();
-    _changes = _auth.changes.listen((account) => state = AsyncData(account));
+    _changes = _auth.changes.listen((account) {
+      state = AsyncData(account);
+      unawaited(_keepOrganizationDataFor(account));
+    });
     ref.onDispose(() => _changes?.cancel());
-    return _auth.account();
+    final account = await _auth.account();
+    await _keepOrganizationDataFor(account);
+    return account;
+  }
+
+  /// Organisation links and workspaces belong to one account: signing out,
+  /// or another account signing in, wipes them (PRODUCT_SPEC §14.3.13–14).
+  Future<void> _keepOrganizationDataFor(ContactsPlusAccount? account) async {
+    try {
+      if (await OrganizationData.ensureOwner(ref.read(databaseProvider), account?.userId)) {
+        ref.read(orgVersionProvider.notifier).state++;
+        ref.read(dataVersionProvider.notifier).state++; // cancelled organisation campaigns
+      }
+    } catch (e) {
+      debugPrint('Organisation data not checked: $e');
+    }
   }
 
   /// Opens Contacts++ (the app if installed, else the website) to approve.
@@ -54,6 +74,7 @@ class AccountController extends AsyncNotifier<ContactsPlusAccount?> {
   Future<ContactsPlusAccount> completeSignIn(Uri callback) async {
     final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
     final account = await _auth.completeSignIn(callback, platform: platform);
+    await _keepOrganizationDataFor(account);
     state = AsyncData(account);
     return account;
   }
@@ -65,6 +86,7 @@ class AccountController extends AsyncNotifier<ContactsPlusAccount?> {
     try {
       await MessagesPushService.instance.deactivate(_auth);
       await _auth.signOut();
+      await _keepOrganizationDataFor(null);
     } catch (_) {
       state = previous;
       rethrow;

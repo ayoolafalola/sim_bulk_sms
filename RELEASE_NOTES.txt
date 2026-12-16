@@ -1,3 +1,5 @@
 Bug fixes and improvements.
 
-Messages++ no longer signs you out of Contacts++ when it loses signal while renewing your sign-in, so texts from your phone keep going out.
+New for organisations: send your church, school or club's texts from this phone. Confirm the request in Settings › Organisations, choose the SIM and a daily limit, and pause or unlink it any time.
+
+Run your organisation's messaging as a team in Workspaces: campaigns, groups, templates, birthday wishes and the replies, shared with your admins and unit leads.

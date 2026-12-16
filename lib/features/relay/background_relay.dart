@@ -15,6 +15,9 @@ import '../../data/repositories/settings_repository.dart';
 import '../backup/backup_sync.dart';
 import '../backup/campaign_plans.dart';
 import '../campaigns/campaign_composer.dart';
+import '../organizations/organization_links.dart';
+import '../workspaces/workspace_api.dart';
+import '../workspaces/workspace_store.dart';
 import '../../platform/background/background_send_service.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/contacts_plus/messages_push_service.dart';
@@ -37,6 +40,8 @@ Future<void> relayBackgroundHandler(RemoteMessage message) async {
   if (!MessagesFirebaseConfig.configured) return;
   if (Firebase.apps.isEmpty) await Firebase.initializeApp(options: MessagesFirebaseConfig.options);
   if (message.data['type'] == 'sync') return _syncInBackground();
+  if (message.data['type'] == 'organization_link') return _refreshOrganizationLinks();
+  if (message.data['type'] == 'workspace') return _syncWorkspace(message.data['organization_id'] as String?);
   if (message.data['type'] != 'relay' || !Platform.isAndroid) return;
   try {
     if (!await NativeBackgroundSendService().checkNow()) debugPrint('Messages++ relay push: send service not started');
@@ -75,6 +80,45 @@ Future<void> _syncInBackground() async {
     if (report.downloaded > 0 && Platform.isAndroid) await NativeBackgroundSendService().checkNow();
   } catch (e) {
     debugPrint('Messages++ web sync push failed: $e');
+  } finally {
+    await db?.close();
+  }
+}
+
+/// An organisation asked to send from this phone (or its link changed): the
+/// links and the numbers whose replies may be shared are stored now, so the
+/// Organisations screen is ready when the notification is tapped.
+Future<void> _refreshOrganizationLinks() async {
+  Database? db;
+  try {
+    db = await _openOwnConnection();
+    final auth = ContactsPlusAuth();
+    if (await auth.accessToken() == null) return;
+    await OrganizationLinks(db: db, transport: ContactsOrgLinksTransport(auth)).refresh();
+  } catch (e) {
+    debugPrint('Messages++ organisation link push failed: $e');
+  } finally {
+    await db?.close();
+  }
+}
+
+/// A shared workspace changed: its campaigns, groups and templates are
+/// stored now, so they show at once when the app opens.
+Future<void> _syncWorkspace(String? organizationId) async {
+  Database? db;
+  try {
+    db = await _openOwnConnection();
+    final auth = ContactsPlusAuth();
+    if (await auth.accessToken() == null) return;
+    final store = WorkspaceStore(db);
+    final sync = WorkspaceSync(store: store, transport: ContactsWorkspaceTransport(auth));
+    if (organizationId != null && (await store.workspaces()).any((w) => w.id == organizationId && w.enabled)) {
+      await sync.sync(organizationId);
+    } else {
+      await sync.syncAll();
+    }
+  } catch (e) {
+    debugPrint('Messages++ workspace push failed: $e');
   } finally {
     await db?.close();
   }

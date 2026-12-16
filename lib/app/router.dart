@@ -9,7 +9,11 @@ import '../features/share/share_target_screen.dart';
 import '../features/campaigns/campaign_editor_screen.dart';
 import '../features/birthdays/birthday_wishes_screen.dart';
 import '../features/contacts/contact_screen.dart';
+import '../features/organizations/organizations_screen.dart';
 import '../features/pro/pro_screen.dart';
+import '../features/workspaces/workspace_campaign_screen.dart';
+import '../features/workspaces/workspace_thread_screen.dart';
+import '../features/workspaces/workspaces_screen.dart';
 import '../features/settings/email_settings_screen.dart';
 import '../features/contacts/contacts_screen.dart';
 import '../features/contacts/csv_import_screen.dart';
@@ -68,6 +72,33 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
                   conversationId: s.pathParameters['cid']!,
                   title: s.uri.queryParameters['title'],
                   draft: s.uri.queryParameters['draft'])),
+          // An organisation asked to send from this phone (push `organization_link`).
+          GoRoute(
+              path: 'organizations', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const OrganizationsScreen()),
+          // Shared workspaces of organisations this member manages (apart from their own Messages++).
+          GoRoute(
+              path: 'workspaces',
+              parentNavigatorKey: rootNavigatorKey,
+              builder: (c, s) => const WorkspacesScreen(),
+              routes: [
+                GoRoute(
+                    path: ':org',
+                    parentNavigatorKey: rootNavigatorKey,
+                    builder: (c, s) => WorkspacesScreen(organizationId: s.pathParameters['org']),
+                    routes: [
+                      GoRoute(
+                          path: 'campaign/:key',
+                          parentNavigatorKey: rootNavigatorKey,
+                          builder: (c, s) => WorkspaceCampaignScreen(
+                              organizationId: s.pathParameters['org']!,
+                              planKey: s.pathParameters['key'] == 'new' ? null : s.pathParameters['key'])),
+                      GoRoute(
+                          path: 'inbox/:thread',
+                          parentNavigatorKey: rootNavigatorKey,
+                          builder: (c, s) => WorkspaceThreadScreen(
+                              organizationId: s.pathParameters['org']!, threadId: s.pathParameters['thread']!)),
+                    ]),
+              ]),
           GoRoute(
               path: 'thread/:id',
               parentNavigatorKey: rootNavigatorKey,
@@ -150,6 +181,8 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
           GoRoute(path: 'setup', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const AppSetupScreen()),
           GoRoute(path: 'account', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const AccountScreen()),
           GoRoute(path: 'backup', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const BackupScreen()),
+          GoRoute(
+              path: 'organizations', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const OrganizationsScreen()),
           // Older links.
           GoRoute(path: 'background', parentNavigatorKey: rootNavigatorKey, builder: (c, s) => const AppSetupScreen()),
         ]),
