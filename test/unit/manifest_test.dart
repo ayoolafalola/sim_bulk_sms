@@ -48,11 +48,19 @@ void main() {
     }
   });
 
-  test('store build removes the default-messaging-app components', () {
-    for (final c in roleComponents) {
+  test('store build removes the default-messaging-app receivers and services', () {
+    for (final c in roleComponents.where((c) => c != '.ComposeAlias')) {
       expect(RegExp('android:name="${RegExp.escape(c)}"[^>]*tools:node="remove"').hasMatch(store), true,
           reason: 'store overlay must remove $c');
     }
+  });
+
+  test('store build stays in "Open with" for texting a number', () {
+    // Needs no permission; without the SMS receivers Android never offers
+    // the app as the default messaging app.
+    expect(RegExp(r'android:name="\.ComposeAlias"[^>]*tools:node="remove"').hasMatch(store), false,
+        reason: 'store overlay must keep .ComposeAlias');
+    expect(main, contains('android:name=".ComposeAlias"'));
   });
 
   test('store build removes every Play-restricted permission and the send service', () {

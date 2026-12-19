@@ -3,7 +3,10 @@
   Google Play "store" build overlay, merged when built with the STORE_BUILD=true dart-define.
   Removes everything Google Play restricts unless the app is a default messaging app: sending
   happens in the user's Messages app (SMS intent), so no SMS or phone-state permission, no
-  default-messaging-app components, no background send service, no battery-optimisation exemption. Guarded by test/unit/manifest_test.dart.
+  default-messaging-app receivers, no background send service, no battery-optimisation exemption.
+  .ComposeAlias stays: it needs no permission (WhatsApp has the same), keeps Messages++ in
+  "Open with" for texting a number, and without the SMS receivers Android never offers the
+  app as the default messaging app. Guarded by test/unit/manifest_test.dart.
 -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
@@ -20,7 +23,6 @@
     <uses-permission android:name="android.permission.WRITE_SMS" tools:node="remove" />
     <application>
         <service android:name=".SendService" tools:node="remove" />
-        <activity-alias android:name=".ComposeAlias" tools:node="remove" />
         <receiver android:name=".SmsDeliverReceiver" tools:node="remove" />
         <receiver android:name=".MmsReceiver" tools:node="remove" />
         <service android:name=".QuickReplyService" tools:node="remove" />

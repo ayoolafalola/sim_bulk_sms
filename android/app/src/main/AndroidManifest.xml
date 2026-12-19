@@ -80,7 +80,8 @@
                 <data android:scheme="messagesplus"/>
             </intent-filter>
         </activity>
-        <!-- Opened by other apps to text someone ("Send SMS" in Contacts, sms: links). -->
+        <!-- Opened by other apps to text someone ("Send SMS" in Contacts, sms: links), in every
+             build: the Google Play build keeps it (src/store/AndroidManifest.xml). -->
         <activity-alias
             android:name=".ComposeAlias"
             android:targetActivity=".MainActivity"
@@ -88,6 +89,7 @@
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SENDTO" />
+                <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="sms" />

@@ -255,8 +255,15 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
         val sep = if (android.os.Build.MANUFACTURER.equals("samsung", ignoreCase = true)) "," else ";"
         val i = Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + phones.joinToString(sep) { Uri.encode(it) }))
             .putExtra("sms_body", call.argument<String>("body") ?: "")
+        // Never Messages++ itself: it's offered for texting a number too (and may
+        // be the person's choice for it), so handing over would open it again.
+        val target = android.provider.Telephony.Sms.getDefaultSmsPackage(a)?.takeIf { it != a.packageName }
+            ?: a.packageManager.queryIntentActivities(i, 0)
+                .map { it.activityInfo.packageName }
+                .firstOrNull { it != a.packageName }
+        if (target == null) { result.success(false); return }
         try {
-            a.startActivity(i); result.success(true)
+            a.startActivity(i.setPackage(target)); result.success(true)
         } catch (e: ActivityNotFoundException) {
             result.success(false)
         }
