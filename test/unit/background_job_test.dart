@@ -95,7 +95,8 @@ void main() {
   late DateTime now;
   late int groupId;
 
-  BackgroundJob job() => BackgroundJob(
+  BackgroundJob job({Future<void> Function()? shareReplies}) => BackgroundJob(
+        shareReplies: shareReplies,
         host: host, sms: sms, orchestrator: orch, campaigns: campaigns, schedules: schedules,
         runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
         clock: () => now,
@@ -401,5 +402,17 @@ void main() {
     expect(await schedules.nextWake(), DateTime(2026, 10, 26, 9));
     await schedules.setEnabled(sb, false, now: now);
     expect(await schedules.nextWake(), DateTime(2026, 10, 30, 18));
+  });
+
+  test('replies are shared before anything is sent, and a failure stops nothing', () async {
+    final id = await campaign(2);
+    var sentBefore = -1;
+    host.queue.add(BackgroundJobRequest.send(id));
+    await job(shareReplies: () async {
+      if (sentBefore < 0) sentBefore = sms.sentTo.length;
+      throw StateError('no messages');
+    }).run();
+    expect(sentBefore, 0);
+    expect(sms.sentTo, hasLength(2));
   });
 }

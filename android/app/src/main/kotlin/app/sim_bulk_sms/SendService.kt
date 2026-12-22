@@ -38,6 +38,7 @@ class SendService : Service() {
     companion object {
         private const val EXTRA_CAMPAIGN = "campaignId"
         private const val EXTRA_SUB = "subscriptionId"
+        private const val EXTRA_REPLIES = "replies"
         /** No call from Dart for this long: the engine is stuck; stop and start again. */
         private const val STALL_MS = 30L * 60 * 1000
         private const val WATCH_EVERY_MS = 60L * 1000
@@ -55,6 +56,9 @@ class SendService : Service() {
                 .putExtra(EXTRA_SUB, subscriptionId ?: -1))
 
         fun startCheck(ctx: Context) = start(ctx, Intent(ctx, SendService::class.java))
+
+        /** A text arrived that may be a reply to share: an ordinary check, which shares replies first. */
+        fun startReplies(ctx: Context) = start(ctx, Intent(ctx, SendService::class.java).putExtra(EXTRA_REPLIES, true))
 
         private fun start(ctx: Context, i: Intent): Boolean = try {
             ContextCompat.startForegroundService(ctx, i); true
@@ -95,9 +99,12 @@ class SendService : Service() {
         intent?.getIntExtra(Notifications.EXTRA_NOTIFICATION, -1)?.takeIf { it >= 0 }
             ?.let { Notifications.cancelResult(this, it) }
         Notifications.ensureChannels(this)
+        // A reply during a send keeps that send's notification.
+        val replies = intent?.getBooleanExtra(EXTRA_REPLIES, false) == true
+        val title = if (replies && engine != null && lastTitle.isNotEmpty()) lastTitle else getString(R.string.app_name)
         try {
             ServiceCompat.startForeground(this, Notifications.ONGOING_ID,
-                Notifications.ongoing(this, getString(R.string.app_name), "Preparing to send…", 0, 0),
+                Notifications.ongoing(this, title, if (replies) "Checking new messages…" else "Preparing to send…", 0, 0),
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
         } catch (e: Exception) {
             // Android 12+ may refuse when restarting after the process was killed in the background.
@@ -171,6 +178,17 @@ class SendService : Service() {
         sms = b
         MethodChannel(messenger, "app.sim_bulk_sms/sms_methods").setMethodCallHandler(b)
         EventChannel(messenger, "app.sim_bulk_sms/sms_events").setStreamHandler(b)
+        // Reading the inbox, to share replies; the rest of this channel needs the app screen.
+        MethodChannel(messenger, "app.sim_bulk_sms/messages").setMethodCallHandler { call, result ->
+            when (call.method) {
+                "isDefault" -> result.success(MessageStore.isDefault(this))
+                "conversations" -> read(result) { MessageStore.conversations(this) }
+                "messages" -> read(result) {
+                    MessageStore.messages(this, call.argument<Number>("threadId")!!.toLong(), call.argument<Int>("limit") ?: 200)
+                }
+                else -> result.notImplemented()
+            }
+        }
         val ch = MethodChannel(messenger, "app.sim_bulk_sms/background_service")
         control = ch
         ch.setMethodCallHandler { call, result ->
@@ -207,6 +225,14 @@ class SendService : Service() {
         engine = e
         e.dartExecutor.executeDartEntrypoint(DartExecutor.DartEntrypoint(
             loader.findAppBundlePath(), "package:sim_bulk_sms/background/background_main.dart", "backgroundMain"))
+    }
+
+    /** Reads off the main thread; the answer goes back on it. */
+    private fun <T> read(result: MethodChannel.Result, work: () -> T) {
+        Thread {
+            try { val v = work(); main.post { result.success(v) } }
+            catch (e: Exception) { main.post { result.error("failed", e.javaClass.simpleName, null) } }
+        }.start()
     }
 
     /** Dart has stopped (it was told to finish), but new jobs came in: run them in a new engine. */

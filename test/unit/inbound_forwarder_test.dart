@@ -10,10 +10,17 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _Server implements OrgLinksTransport {
   final sent = <Map<String, dynamic>>[];
-  ContactsPlusException? fail;
+  ContactsPlusException? fail, failFetch;
+  var links = <Map<String, dynamic>>[];
+  var shareable = <OrgShareable>[];
+  int fetches = 0;
   @override
-  Future<({List<Map<String, dynamic>> links, List<OrgShareable> shareable})> fetch() async =>
-      (links: <Map<String, dynamic>>[], shareable: <OrgShareable>[]);
+  Future<({List<Map<String, dynamic>> links, List<OrgShareable> shareable})> fetch() async {
+    fetches++;
+    if (failFetch != null) throw failFetch!;
+    return (links: links, shareable: shareable);
+  }
+
   @override
   Future<Map<String, dynamic>> answer(String linkId, Map<String, dynamic> body) async => const {};
   @override
@@ -176,6 +183,38 @@ void main() {
     server.fail = const ContactsPlusException('No longer linked', statusCode: 422);
     await forwarder.flush();
     expect(await db.query('org_inbound_queue'), isEmpty);
+  });
+
+  test('a reply to a text sent minutes ago is shared: the numbers are loaded first', () async {
+    await addLink('org');
+    await forwarder.share();
+    expect(server.fetches, 0, reason: 'nothing new arrived');
+    server.links = [
+      {
+        'id': 'link-org',
+        'organization': {'id': 'org', 'name': 'org'},
+        'confirmed': true
+      }
+    ];
+    server.shareable = [
+      const OrgShareable(organizationId: 'org', shareAll: false, numbers: ['+2348031111111'])
+    ];
+    now = now.add(const Duration(minutes: 1));
+    phone.texts.addAll([
+      StoredMessage(id: 1, address: '08031111111', body: 'STOP', date: now, status: StoredStatus.received),
+      StoredMessage(id: 2, address: '08039999999', body: 'Private', date: now, status: StoredStatus.received),
+    ]);
+
+    // Can't be loaded: kept for the next try, not skipped.
+    server.failFetch = const ContactsPlusException('offline');
+    await forwarder.share();
+    expect(server.sent, isEmpty);
+
+    server.failFetch = null;
+    await forwarder.share();
+    expect(server.sent.map((t) => t['body']), ['STOP']);
+    await forwarder.share();
+    expect(server.sent, hasLength(1));
   });
 
   test('nothing is read while Messages++ is not the messaging app', () async {

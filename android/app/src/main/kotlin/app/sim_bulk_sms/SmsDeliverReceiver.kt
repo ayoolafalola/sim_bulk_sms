@@ -27,6 +27,10 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     }
                 }
                 MessagesEvents.changed()
+                // It may be a reply an organisation is waiting for (or a STOP): shared now, app open or not.
+                if (ReplySharing.mayShare(ctx, parts.map { it.displayOriginatingAddress ?: it.originatingAddress ?: "" })) {
+                    SendService.startReplies(ctx)
+                }
             } finally {
                 pending.finish()
             }

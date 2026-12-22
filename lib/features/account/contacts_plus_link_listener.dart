@@ -60,7 +60,10 @@ class _ContactsPlusLinkListenerState extends ConsumerState<ContactsPlusLinkListe
       // An organisation asked to send from this phone: show it to answer.
       if (data['type'] == 'organization_link') {
         unawaited(ref.read(organizationsControllerProvider).run(refreshLinks: true));
-        widget.onAppLink?.call(Uri.parse('${data['deep_link'] ?? 'messagesplus://messages/organizations'}'));
+        // `silent`: only the numbers whose replies are shared changed; nothing to answer.
+        if (data['silent'] != '1') {
+          widget.onAppLink?.call(Uri.parse('${data['deep_link'] ?? 'messagesplus://messages/organizations'}'));
+        }
       }
       // A shared workspace changed (a campaign, a reply…): bring it here now.
       if (data['type'] == 'workspace') {

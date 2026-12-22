@@ -90,6 +90,36 @@ class InboundForwarder {
   static const sinceKey = 'org_inbound_since';
   static const _maxAttempts = 20;
 
+  /// Queues and sends what may be shared, with the app open or closed. When a
+  /// text has arrived, the numbers whose replies may be shared are loaded
+  /// first: it may answer a text sent minutes ago. If they can't be loaded the
+  /// new texts wait in the phone's message store for the next try.
+  Future<int> share() async {
+    if (await _hasNew()) {
+      try {
+        await links.refresh();
+      } on ContactsPlusException {
+        return flush();
+      }
+    }
+    try {
+      await scan();
+    } catch (_) {/* the phone's messages can't be read now: next time */}
+    return flush();
+  }
+
+  Future<bool> _hasNew() async {
+    final since = DateTime.tryParse(await _setting(sinceKey) ?? '');
+    final svc = messages;
+    if (since == null || svc == null || !(await links.cached()).any((l) => l.confirmed)) return false;
+    if (!await svc.isDefault()) return false;
+    for (final thread in await svc.conversations()) {
+      if (!thread.date.isAfter(since)) continue;
+      if ((await svc.messages(thread.threadId, limit: 100)).any((m) => m.incoming && m.date.isAfter(since))) return true;
+    }
+    return false;
+  }
+
   /// Looks for new texts and queues those that may be shared. Returns how many were queued.
   Future<int> scan() async {
     final linked = (await links.cached()).where((l) => l.confirmed).toList();

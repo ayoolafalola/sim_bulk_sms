@@ -10,6 +10,8 @@ import '../data/repositories/schedule_repository.dart';
 import '../data/repositories/settings_repository.dart';
 import '../features/birthdays/birthday_runner.dart';
 import '../features/campaigns/campaign_composer.dart';
+import '../features/organizations/inbound_forwarder.dart';
+import '../features/organizations/organization_links.dart';
 import '../features/scheduling/schedule_runner.dart';
 import '../features/relay/relay_runner.dart';
 import '../features/sms_sending/send_orchestrator.dart';
@@ -18,6 +20,7 @@ import '../platform/contacts_plus/contacts_number_service.dart';
 import '../platform/contacts_plus/contacts_plus_auth.dart';
 import '../platform/email/email_senders.dart';
 import '../platform/email/google_gmail_auth.dart';
+import '../platform/messages/messages_service.dart';
 import '../platform/sms/android_sms_service.dart';
 import 'background_host.dart';
 import 'background_job.dart';
@@ -57,6 +60,19 @@ Future<void> backgroundMain() async {
         campaigns: campaigns,
         proStatus: settings.loadPro,
         sharedValues: () => contactsPlusSharedValues(ContactsPlusAuth()));
+    final replies = InboundForwarder(
+      db: db,
+      links: OrganizationLinks(db: db, transport: ContactsOrgLinksTransport(ContactsPlusAuth())),
+      messages: NativeMessagesService(),
+      region: () async => (await settings.load()).defaultRegion,
+      sims: () async {
+        try {
+          return await sms.getAvailableSubscriptions();
+        } catch (_) {
+          return const [];
+        }
+      },
+    );
     await BackgroundJob(
       host: host,
       sms: sms,
@@ -71,6 +87,7 @@ Future<void> backgroundMain() async {
           contacts: ContactRepository(db),
           groups: GroupRepository(db),
           campaigns: campaigns),
+      shareReplies: replies.share,
       reportRelay: () => relay().reportResults(),
       claimRelay: () async {
         final r = relay();

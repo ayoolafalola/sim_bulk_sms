@@ -25,6 +25,7 @@ class BackgroundJob {
   BackgroundJob({
     required this.host, required this.sms, required this.orchestrator, required this.runner,
     required this.campaigns, required this.schedules, this.birthdays, this.reportRelay, this.claimRelay,
+    this.shareReplies, this.repliesEvery = const Duration(minutes: 1),
     DateTime Function()? clock, Future<void> Function(Duration)? sleep,
     this.pollEvery = const Duration(seconds: 2), this.waitForCallbacks = deliveryWait,
     this.progressEvery = const Duration(seconds: 3),
@@ -47,7 +48,13 @@ class BackgroundJob {
   /// Checked on every wake-up, so a missed or late push only delays them.
   /// Null where not wired up (some tests).
   final Future<List<int>> Function()? claimRelay;
-  final Duration pollEvery, waitForCallbacks, progressEvery;
+  /// Shares replies to organisations' (and Contacts++'s own) texts, so a STOP
+  /// arrives with the app closed. An incoming text wakes the service for it;
+  /// during a long send it is repeated every [repliesEvery].
+  /// Null where not wired up (some tests).
+  final Future<void> Function()? shareReplies;
+  final Duration pollEvery, waitForCallbacks, progressEvery, repliesEvery;
+  bool _sharing = false;
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _sleep;
 
@@ -55,9 +62,20 @@ class BackgroundJob {
     // Pause on the notification: the same request as the app's Pause button.
     // The sender checks it before each message, so it stops after the current one.
     host.onPause = campaigns.requestPause;
+    final replies = shareReplies == null ? null : Timer.periodic(repliesEvery, (_) => _shareReplies());
+    try {
+      await _work();
+    } finally {
+      replies?.cancel();
+    }
+  }
+
+  Future<void> _work() async {
     while (true) {
       final job = await host.takeJob();
       if (job != null) {
+        // Before sending: a STOP counts before more texts are claimed.
+        await _shareReplies();
         try {
           if (job.campaignId != null) await _send(job.campaignId!, subscriptionId: job.subscriptionId);
           await _runDueSchedules();
@@ -200,6 +218,18 @@ class BackgroundJob {
     await host.notifyResult(
         await _resultTitle(campaignId, c.name), '$limit${_summary(await campaigns.statusCounts(campaignId))}',
         resumeCampaignId: pausedByYou ? campaignId : null);
+  }
+
+  /// Never stops sending: what couldn't be shared goes on the next try.
+  Future<void> _shareReplies() async {
+    if (_sharing) return;
+    _sharing = true;
+    try {
+      await shareReplies?.call();
+    } catch (_) {
+    } finally {
+      _sharing = false;
+    }
   }
 
   /// Never stops sending: an unreported result goes back on the next try

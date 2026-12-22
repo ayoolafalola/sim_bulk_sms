@@ -91,13 +91,9 @@ class OrganizationsController {
   /// A text arrived (or the queue has some waiting): share what may be shared.
   Future<void> shareReplies() async {
     if (!_signedIn) return;
-    final forwarder = _ref.read(inboundForwarderProvider);
     try {
-      await forwarder.scan();
-    } catch (_) {/* the phone's messages can't be read now: next time */}
-    try {
-      await forwarder.flush();
-    } catch (_) {/* kept in the queue */}
+      await _ref.read(inboundForwarderProvider).share();
+    } catch (_) {/* the phone's messages can't be read, or Contacts++ reached, now: next time */}
   }
 
   /// Refreshes the workspace list, then syncs [org] (or every one).
