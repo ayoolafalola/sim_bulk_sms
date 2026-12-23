@@ -1,4 +1,4 @@
-Bug fixes and improvements.
+Bug fixes and improvements. Messages++ now opens properly while texts are going out in the background.
 
 See which texts failed: they are marked in your messages, with a Failed filter. With two SIMs, your list and each text show which SIM sent it.
 
