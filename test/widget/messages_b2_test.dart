@@ -14,6 +14,7 @@ import 'package:sim_bulk_sms/data/repositories/settings_repository.dart';
 import 'package:sim_bulk_sms/domain/models/contact.dart';
 import 'package:sim_bulk_sms/domain/services/campaign_planner.dart';
 import 'package:sim_bulk_sms/platform/contacts/phone_contacts_service.dart';
+import 'package:sim_bulk_sms/platform/messages/messages_service.dart';
 import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/fakes.dart';
@@ -193,6 +194,40 @@ void main() {
     await settle(t);
     expect(inbox.sentSubIds.last, 11);
     expect(await t.runAsync(() => SettingsRepository(db).simForThread(1)), 11);
+  });
+
+  testWidgets('failed texts: marked and filtered in the list; the conversation says which SIM sent each', (t) async {
+    await start(t, sims: const [
+      SimSubscription(id: 11, slotIndex: 0, carrier: 'Glo'),
+      SimSubscription(id: 22, slotIndex: 1, carrier: 'MTN NIGERIA'),
+    ]);
+    inbox.addSent(1, '+2341', 'Went fine', 1, subId: 11);
+    inbox.addSent(2, '+2342', 'Refused', 2, status: StoredStatus.failed, subId: 22);
+    inbox.addSent(2, '+2342', 'Lost', 3, status: StoredStatus.undelivered, subId: 22);
+    inbox.addSent(2, '+2342', 'Arrived', 4, subId: 11);
+    inbox.addSent(3, '+2343', 'Hello', 5, subId: 22);
+    inbox.receive(3, '+2343', 'Hi back', subId: 22);
+    await settle(t, until: find.text('Sent from SIM 1 · Glo'));
+    // Two rows end with a text we sent; the third person answered.
+    expect(find.text('Sent from SIM 1 · Glo'), findsNWidgets(2));
+    expect(find.textContaining('Sent from SIM 2'), findsNothing);
+    expect(find.text('2 failed'), findsOneWidget);
+
+    await t.tap(find.text('Failed · 2'));
+    await settle(t);
+    expect(find.text('+2341'), findsNothing);
+    await t.tap(find.text('+2342'));
+    await settle(t, until: find.text('Not sent · tap to try again · SIM 2 · MTN NIGERIA'));
+    expect(find.text('Not sent · tap to try again · SIM 2 · MTN NIGERIA'), findsOneWidget);
+    expect(find.textContaining('· Not delivered · SIM 2 · MTN NIGERIA'), findsOneWidget);
+    expect(find.textContaining('· Delivered · SIM 1 · Glo'), findsOneWidget);
+  });
+
+  test('stored statuses: refused, undelivered and delivered are told apart', () {
+    expect(storedStatusFrom(5, 64), StoredStatus.failed);
+    expect(storedStatusFrom(2, 64), StoredStatus.undelivered);
+    expect(storedStatusFrom(2, 0), StoredStatus.delivered);
+    expect(storedStatusFrom(2, 32), StoredStatus.sent);
   });
 
   testWidgets('new message to several people: each gets their own text', (t) async {

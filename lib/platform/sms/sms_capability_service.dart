@@ -47,6 +47,14 @@ String simName(SimSubscription s) {
   ].join(' · ');
 }
 
+/// "SIM 2 · Airtel", without the name given in the phone's settings: for tight places.
+String simShortName(SimSubscription s) =>
+    ['SIM ${s.slotIndex + 1}', if (s.carrier?.isNotEmpty ?? false) s.carrier!].join(' · ');
+
+/// Which SIM a text went from, on phones with more than one; null when there's nothing worth saying.
+String? sentFromSim(int? subId, List<SimSubscription> sims) =>
+    subId == null || sims.length < 2 ? null : sims.where((s) => s.id == subId).map(simShortName).firstOrNull;
+
 /// The SIMs texts go from, in turn, for a SIM choice: "all" (every SIM, when
 /// there are two or more), a slot ("2", counted from 1), or null. `[null]`
 /// means the phone's default SIM: also used when the chosen SIM isn't in the

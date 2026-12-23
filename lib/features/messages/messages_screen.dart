@@ -9,6 +9,7 @@ import '../../app/settings_providers.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/messages/messages_service.dart';
+import '../../platform/sms/sms_capability_service.dart';
 import '../account/account_controller.dart';
 import '../account/profile_button.dart';
 import '../campaigns/campaign_labels.dart';
@@ -27,7 +28,7 @@ final _campaignNumbersProvider = FutureProvider<Set<String>>((ref) {
   return ref.watch(campaignRepositoryProvider).recentlyTextedNumbers(DateTime.now().subtract(const Duration(days: 30)));
 });
 
-enum _Filter { all, unread, campaign }
+enum _Filter { all, unread, failed, campaign }
 
 /// Which list the Messages tab shows.
 enum _View { all, texts, chats }
@@ -206,6 +207,9 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     }
 
     final unread = (conversations.valueOrNull ?? const <ConversationSummary>[]).fold<int>(0, (n, c) => n + c.unread);
+    final failed = (conversations.valueOrNull ?? const <ConversationSummary>[])
+        .where((c) => !_hiddenThreads.contains(c.threadId))
+        .fold<int>(0, (n, c) => n + c.failed);
     final Widget? fab = selected != null
         ? null
         : hasTexts
@@ -333,9 +337,10 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                             scrollDirection: Axis.horizontal,
                             padding: const EdgeInsets.symmetric(horizontal: 16),
                             children: [
-                              for (final (f, label) in const [
+                              for (final (f, label) in [
                                 (_Filter.all, 'All'),
                                 (_Filter.unread, 'Unread'),
+                                (_Filter.failed, failed > 0 ? 'Failed · $failed' : 'Failed'),
                                 (_Filter.campaign, 'Campaign replies')
                               ])
                                 Padding(
@@ -386,6 +391,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     final shown = all.where((e) {
       if (e.chat == null && _hiddenThreads.contains(e.text?.threadId)) return false;
       if (_filter == _Filter.unread && e.unread == 0) return false;
+      if (_filter == _Filter.failed && (e.text?.failed ?? 0) == 0) return false;
       if (_filter == _Filter.campaign && !fromCampaign(e)) return false;
       return _matchesQuery(e.title, e.snippet, e.text?.addresses ?? [if (e.number != null) e.number!.other]);
     }).toList();
@@ -432,6 +438,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
     final shown = all.where((c) {
       if (_hiddenThreads.contains(c.threadId)) return false;
       if (_filter == _Filter.unread && c.unread == 0) return false;
+      if (_filter == _Filter.failed && c.failed == 0) return false;
       if (_filter == _Filter.campaign && !fromCampaign(c)) return false;
       return _matchesQuery(c.title, c.snippet, c.addresses);
     }).toList();
@@ -455,7 +462,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
   }
 }
 
-class ConversationTile extends StatelessWidget {
+class ConversationTile extends ConsumerWidget {
   const ConversationTile(this.c, {super.key, this.selected, this.onSelect});
   final ConversationSummary c;
 
@@ -464,8 +471,9 @@ class ConversationTile extends StatelessWidget {
   final VoidCallback? onSelect;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final unread = c.unread > 0;
+    final sentFrom = sentFromSim(c.sentBySubId, ref.watch(simsProvider).valueOrNull ?? const []);
     final muted = AppColors.of(context).muted;
     final on = selected;
     return InkWell(
@@ -490,6 +498,7 @@ class ConversationTile extends StatelessWidget {
               ]),
               const SizedBox(height: 2),
               Row(children: [
+                if (c.failed > 0) _FailedMark(c.failed),
                 Expanded(
                   child: Text(c.snippet,
                       maxLines: 1,
@@ -510,6 +519,20 @@ class ConversationTile extends StatelessWidget {
                             color: Theme.of(context).colorScheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
               ]),
+              if (sentFrom != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Row(children: [
+                    Icon(Icons.sim_card_outlined, size: 13, color: muted),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text('Sent from $sentFrom',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: muted)),
+                    ),
+                  ]),
+                ),
             ]),
           ),
         ]),
@@ -520,7 +543,7 @@ class ConversationTile extends StatelessWidget {
 
 /// One person in All: their latest message, marked SMS or Chat, and both
 /// unread counts together. Opens one timeline with texts and chats.
-class _MergedTile extends StatelessWidget {
+class _MergedTile extends ConsumerWidget {
   const _MergedTile(this.e, {this.selected, this.onSelect});
   final MergedEntry e;
 
@@ -546,8 +569,11 @@ class _MergedTile extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final unread = e.unread > 0;
+    final sentFrom = e.latestSource == MessageSource.sms
+        ? sentFromSim(e.text?.sentBySubId, ref.watch(simsProvider).valueOrNull ?? const [])
+        : null;
     final muted = AppColors.of(context).muted;
     final scheme = Theme.of(context).colorScheme;
     final chat = e.latestSource == MessageSource.chat;
@@ -613,6 +639,7 @@ class _MergedTile extends StatelessWidget {
                               : muted),
                 ),
                 const SizedBox(width: 5),
+                if ((e.text?.failed ?? 0) > 0) _FailedMark(e.text!.failed),
                 Expanded(
                   child: Text(e.snippet,
                       maxLines: 1,
@@ -631,10 +658,44 @@ class _MergedTile extends StatelessWidget {
                         style: TextStyle(color: scheme.onPrimary, fontSize: 12, fontWeight: FontWeight.w700)),
                   ),
               ]),
+              if (sentFrom != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Row(children: [
+                    Icon(Icons.sim_card_outlined, size: 13, color: muted),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text('Sent from $sentFrom',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: muted)),
+                    ),
+                  ]),
+                ),
             ]),
           ),
         ]),
       ),
+    );
+  }
+}
+
+/// Before a conversation's latest message: how many of its texts didn't go.
+class _FailedMark extends StatelessWidget {
+  const _FailedMark(this.count);
+  final int count;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.error;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Icon(Icons.error_outline, size: 15, color: color),
+        const SizedBox(width: 3),
+        Text(count == 1 ? 'Failed' : '$count failed',
+            style: TextStyle(fontSize: 13, color: color, fontWeight: FontWeight.w700)),
+      ]),
     );
   }
 }

@@ -8,6 +8,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
@@ -51,7 +53,68 @@ object MessageStore {
         return name
     }
 
-    /** Conversations, newest first: thread id, addresses, name, snippet, date, unread count. */
+    /**
+     * Texts that didn't go, per conversation: refused by the SIM or network, or
+     * reported undelivered by the carrier. A text sent again later with the same
+     * words doesn't count, unless that try failed too.
+     */
+    private fun failedByThread(ctx: Context): Map<Long, Int> {
+        val columns = arrayOf(Telephony.Sms.THREAD_ID, Telephony.Sms.BODY, Telephony.Sms.DATE)
+        val undelivered = "(${Telephony.Sms.TYPE} = ${Telephony.Sms.MESSAGE_TYPE_SENT} AND ${Telephony.Sms.STATUS} = ${Telephony.Sms.STATUS_FAILED})"
+        val failed = HashMap<Pair<Long, String>, Long>() // conversation and words -> the latest failure
+        return try {
+            ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, columns,
+                "${Telephony.Sms.TYPE} = ${Telephony.Sms.MESSAGE_TYPE_FAILED} OR $undelivered", null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val key = Pair(c.getLong(0), c.getString(1) ?: "")
+                    failed[key] = maxOf(failed[key] ?: 0L, c.getLong(2))
+                }
+            }
+            for (threads in failed.keys.map { it.first }.distinct().chunked(200)) {
+                ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, columns,
+                    "${Telephony.Sms.THREAD_ID} IN (${threads.joinToString(",")}) AND ${Telephony.Sms.TYPE} IN " +
+                        "(${Telephony.Sms.MESSAGE_TYPE_SENT}, ${Telephony.Sms.MESSAGE_TYPE_OUTBOX}, ${Telephony.Sms.MESSAGE_TYPE_QUEUED}) " +
+                        "AND NOT $undelivered", null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val key = Pair(c.getLong(0), c.getString(1) ?: "")
+                        val at = failed[key] ?: continue
+                        if (c.getLong(2) > at) failed.remove(key)
+                    }
+                }
+            }
+            failed.keys.groupingBy { it.first }.eachCount()
+        } catch (e: Exception) {
+            // The list still shows, without the marks.
+            Log.w("SimBulkSms", "failedByThread failed: ${e.javaClass.simpleName}")
+            emptyMap()
+        }
+    }
+
+    /** The SIM that sent each conversation's latest text; none when they texted last, or on single-SIM phones. */
+    private fun lastSentSims(ctx: Context): Map<Long, Int> {
+        val tm = ctx.getSystemService(TelephonyManager::class.java) ?: return emptyMap()
+        val slots = if (Build.VERSION.SDK_INT >= 30) tm.activeModemCount else @Suppress("DEPRECATION") tm.phoneCount
+        if (slots < 2) return emptyMap()
+        val seen = HashSet<Long>()
+        val sims = HashMap<Long, Int>()
+        return try {
+            ctx.contentResolver.query(Telephony.Sms.CONTENT_URI,
+                arrayOf(Telephony.Sms.THREAD_ID, Telephony.Sms.TYPE, Telephony.Sms.SUBSCRIPTION_ID),
+                "${Telephony.Sms.TYPE} != ${Telephony.Sms.MESSAGE_TYPE_DRAFT}", null, "${Telephony.Sms.DATE} DESC")?.use { c ->
+                while (c.moveToNext()) {
+                    val thread = c.getLong(0)
+                    if (!seen.add(thread) || c.getInt(1) == Telephony.Sms.MESSAGE_TYPE_INBOX || c.isNull(2)) continue
+                    if (c.getInt(2) >= 0) sims[thread] = c.getInt(2)
+                }
+            }
+            sims
+        } catch (e: Exception) {
+            Log.w("SimBulkSms", "lastSentSims failed: ${e.javaClass.simpleName}")
+            emptyMap()
+        }
+    }
+
+    /** Conversations, newest first: thread id, addresses, name, snippet, date, unread and failed counts, SIM that sent the latest. */
     fun conversations(ctx: Context): List<Map<String, Any?>> {
         val canonical = HashMap<String, String>()
         ctx.contentResolver.query(Uri.parse("content://mms-sms/canonical-addresses"), null, null, null, null)?.use { c ->
@@ -63,6 +126,8 @@ object MessageStore {
             "${Telephony.Sms.READ} = 0 AND ${Telephony.Sms.TYPE} = ${Telephony.Sms.MESSAGE_TYPE_INBOX}", null, null)?.use { c ->
             while (c.moveToNext()) { val t = c.getLong(0); unread[t] = (unread[t] ?: 0) + 1 }
         }
+        val failed = failedByThread(ctx)
+        val sentBy = lastSentSims(ctx)
         val out = ArrayList<Map<String, Any?>>()
         ctx.contentResolver.query(Uri.parse("content://mms-sms/conversations?simple=true"),
             arrayOf("_id", "date", "recipient_ids", "snippet", "message_count"), null, null, "date DESC")?.use { c ->
@@ -75,6 +140,7 @@ object MessageStore {
                 out.add(mapOf(
                     "threadId" to thread, "addresses" to addresses, "name" to name,
                     "snippet" to (c.getString(3) ?: ""), "date" to c.getLong(1), "unread" to (unread[thread] ?: 0),
+                    "failed" to (failed[thread] ?: 0), "sentBySubId" to sentBy[thread],
                 ))
             }
         }
@@ -154,7 +220,9 @@ object MessageStore {
             put(Telephony.Sms.DATE, System.currentTimeMillis()); put(Telephony.Sms.READ, 1); put(Telephony.Sms.SEEN, 1)
             put(Telephony.Sms.TYPE, Telephony.Sms.MESSAGE_TYPE_OUTBOX)
             put(Telephony.Sms.STATUS, Telephony.Sms.STATUS_PENDING)
-            if (subId != null) put(Telephony.Sms.SUBSCRIPTION_ID, subId)
+            // No SIM chosen: the phone's default one sends it, so the conversation can say which.
+            val sim = subId ?: SubscriptionManager.getDefaultSmsSubscriptionId()
+            if (sim >= 0) put(Telephony.Sms.SUBSCRIPTION_ID, sim)
         }
         return try { ctx.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, v) }
         catch (e: Exception) { Log.w("SimBulkSms", "insertOutgoing failed: ${e.javaClass.simpleName}"); null }

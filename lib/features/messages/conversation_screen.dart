@@ -44,15 +44,6 @@ final _contactForProvider =
   );
 });
 
-/// SIMs to choose from (needs the Phone permission; empty otherwise or on single-SIM phones).
-final _simsProvider = FutureProvider<List<SimSubscription>>((ref) async {
-  try {
-    return await ref.watch(smsServiceProvider).getAvailableSubscriptions();
-  } catch (_) {
-    return const [];
-  }
-});
-
 /// One conversation: bubbles with status and campaign labels, quick replies,
 /// SIM choice and a reply box that stays above the keyboard. Opened for a
 /// thread, or for a number (another app's "Send SMS", a notification), with an
@@ -221,7 +212,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
             for (final s in sims)
               ListTile(
                 leading: const Icon(Icons.sim_card_outlined),
-                title: Text(_simLabel(s)),
+                title: Text(simShortName(s)),
                 trailing: current == null && s.id == _subId ? const Icon(Icons.check) : null,
                 onTap: () => Navigator.pop(ctx, 'sim:${s.id}'),
               )
@@ -282,9 +273,6 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
     await settings.setNumberForThread(id, number);
     if (sub != null) await settings.setSimForThread(id, sub);
   }
-
-  static String _simLabel(SimSubscription s) =>
-      ['SIM ${s.slotIndex + 1}', if (s.carrier?.isNotEmpty ?? false) s.carrier!].join(' · ');
 
   String? _address(List<StoredMessage> msgs) => widget.address ?? (msgs.isNotEmpty ? msgs.last.address : null);
 
@@ -589,7 +577,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       ],
       for (final t in _numberTexts) (at: t.text.at, sms: null, chat: null, pending: null, num: t.text),
     ]..sort((a, b) => a.at.compareTo(b.at));
-    final sims = ref.watch(_simsProvider).valueOrNull ?? const <SimSubscription>[];
+    final sims = ref.watch(simsProvider).valueOrNull ?? const <SimSubscription>[];
     final c = AppColors.of(context);
 
     // New texts arrived while open: they're read now.
@@ -787,6 +775,8 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                                 ),
                               _Bubble(
                                 m,
+                                // Which SIM sent it, on phones with more than one.
+                                sim: m.incoming ? null : sentFromSim(m.subId, sims),
                                 showSource: feed != null || _numberTexts.isNotEmpty,
                                 picked: picked?.contains(m.id),
                                 onRetry: picked != null
@@ -833,7 +823,7 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
                               ? 'Contacts++ number'
                               : sim == null
                                   ? (sims.length > 1 ? 'Default SIM' : 'SIM')
-                                  : _simLabel(sim)),
+                                  : simShortName(sim)),
                           tooltip: 'Choose what this text goes from',
                           onPressed: () => _chooseSim(sims, numbers,
                               canGetNumber: texting.hasValue && numbers.isEmpty,
@@ -1055,8 +1045,11 @@ class _DayLabel extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.m, {this.onRetry, this.onLongPress, this.showSource = false, this.picked});
+  const _Bubble(this.m, {this.onRetry, this.onLongPress, this.showSource = false, this.picked, this.sim});
   final StoredMessage m;
+
+  /// "SIM 2 · MTN": the SIM that sent it, when worth saying.
+  final String? sim;
   final VoidCallback? onRetry, onLongPress;
 
   /// Null when not selecting; else whether this text is chosen.
@@ -1077,6 +1070,7 @@ class _Bubble extends StatelessWidget {
       StoredStatus.sent => '$time · Sent',
       StoredStatus.delivered => '$time · Delivered',
       StoredStatus.failed => 'Not sent · tap to try again',
+      StoredStatus.undelivered => '$time · Not delivered',
     };
     final bubble = Align(
       alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
@@ -1108,11 +1102,14 @@ class _Bubble extends StatelessWidget {
                 padding: const EdgeInsets.only(top: 3, left: 4, right: 4),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   if (showSource) const _SourceTag(MessageSource.sms),
-                  Text(status,
-                      style: TextStyle(
-                          fontSize: 11,
-                          color: m.status == StoredStatus.failed ? scheme.error : c.muted,
-                          fontWeight: m.status == StoredStatus.failed ? FontWeight.w700 : FontWeight.w400)),
+                  Flexible(
+                    child: Text([status, if (sim != null) sim!].join(' · '),
+                        textAlign: mine ? TextAlign.end : TextAlign.start,
+                        style: TextStyle(
+                            fontSize: 11,
+                            color: m.didNotGo ? scheme.error : c.muted,
+                            fontWeight: m.didNotGo ? FontWeight.w700 : FontWeight.w400)),
+                  ),
                 ]),
               ),
             ]),

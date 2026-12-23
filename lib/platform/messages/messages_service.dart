@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 class ConversationSummary {
   const ConversationSummary({
     required this.threadId, required this.addresses, this.name, required this.snippet, required this.date,
-    this.unread = 0,
+    this.unread = 0, this.failed = 0, this.sentBySubId,
   });
   final int threadId;
   final List<String> addresses;
@@ -14,10 +14,16 @@ class ConversationSummary {
   final String snippet;
   final DateTime date;
   final int unread;
+  /// Texts here that weren't sent or delivered, and weren't sent again since.
+  final int failed;
+  /// The SIM subscription that sent the latest text; null when they sent it, or it isn't known.
+  final int? sentBySubId;
   String get title => (name?.trim().isNotEmpty ?? false) ? name! : addresses.join(', ');
 }
 
-enum StoredStatus { received, sending, sent, delivered, failed }
+/// [failed]: the SIM or network refused it. [undelivered]: it left, but the
+/// carrier reports it didn't arrive.
+enum StoredStatus { received, sending, sent, delivered, failed, undelivered }
 
 /// One text in a conversation.
 class StoredMessage {
@@ -30,6 +36,7 @@ class StoredMessage {
   final DateTime date;
   final StoredStatus status;
   bool get incoming => status == StoredStatus.received;
+  bool get didNotGo => status == StoredStatus.failed || status == StoredStatus.undelivered;
 }
 
 /// What the app was opened for: a notification's conversation, or another app's "text this number".
@@ -70,7 +77,11 @@ abstract class MessagesService {
 /// Telephony provider row values (android.provider.Telephony.Sms).
 StoredStatus storedStatusFrom(int type, int status) => switch (type) {
       1 => StoredStatus.received,
-      2 => status == 0 ? StoredStatus.delivered : StoredStatus.sent, // STATUS_COMPLETE = 0
+      2 => switch (status) {
+          0 => StoredStatus.delivered, // STATUS_COMPLETE
+          64 => StoredStatus.undelivered, // STATUS_FAILED
+          _ => StoredStatus.sent,
+        },
       5 => StoredStatus.failed,
       _ => StoredStatus.sending, // outbox / queued
     };
@@ -99,6 +110,8 @@ class NativeMessagesService implements MessagesService {
           snippet: e['snippet'] as String? ?? '',
           date: DateTime.fromMillisecondsSinceEpoch((e['date'] as num).toInt()),
           unread: (e['unread'] as num?)?.toInt() ?? 0,
+          failed: (e['failed'] as num?)?.toInt() ?? 0,
+          sentBySubId: (e['sentBySubId'] as num?)?.toInt(),
         ),
     ];
   }

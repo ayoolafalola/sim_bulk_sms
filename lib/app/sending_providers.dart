@@ -135,3 +135,12 @@ final threadMessagesProvider =
   ref.watch(messagesVersionProvider);
   return await ref.watch(messagesServiceProvider)?.messages(key.threadId, limit: key.limit) ?? const [];
 });
+
+/// SIMs to choose from (needs the Phone permission; empty otherwise or on single-SIM phones).
+final simsProvider = FutureProvider<List<SimSubscription>>((ref) async {
+  try {
+    return await ref.watch(smsServiceProvider).getAvailableSubscriptions();
+  } catch (_) {
+    return const [];
+  }
+});

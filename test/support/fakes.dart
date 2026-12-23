@@ -103,9 +103,10 @@ class FakeMessagesService implements MessagesService {
   }
 
   /// An outgoing text already in the store (e.g. sent by a campaign) with a known row id.
-  void addSent(int thread, String address, String body, int id) {
+  void addSent(int thread, String address, String body, int id,
+      {StoredStatus status = StoredStatus.delivered, int? subId}) {
     threads.putIfAbsent(thread, () => []).add(StoredMessage(
-        id: id, address: address, body: body, date: DateTime.now(), status: StoredStatus.delivered));
+        id: id, address: address, body: body, date: DateTime.now(), status: status, subId: subId));
   }
 
   @override Future<bool> isDefault() async => isDefaultApp;
@@ -125,6 +126,8 @@ class FakeMessagesService implements MessagesService {
             threadId: e.key, addresses: [e.value.last.address], name: names[e.key], snippet: e.value.last.body,
             date: e.value.last.date,
             unread: readThreads.contains(e.key) ? 0 : e.value.where((m) => m.incoming).length,
+            failed: e.value.where((m) => m.didNotGo).length,
+            sentBySubId: e.value.last.incoming ? null : e.value.last.subId,
           ),
       ]..sort((a, b) => b.date.compareTo(a.date));
   @override Future<List<StoredMessage>> messages(int threadId, {int limit = 200}) async => [...?threads[threadId]];
