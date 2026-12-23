@@ -19,6 +19,9 @@
 # space is unavailable. Build caches are kept for subsequent development and
 # release builds.
 set -euo pipefail
+# Heavy steps take turns with every other project's on this Mac
+# (~/.claude/hooks/mac-queue.py); without that queue they just run.
+queue_turn() { local q="$HOME/.claude/hooks/mac-queue.py"; [[ ! -x "$q" ]] || "$q" "$@" --pid $$; }
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -69,6 +72,7 @@ step "Checking App Store Connect"
 python3 tool/asc_api.py check >>"$LOG" 2>&1 || fail "App Store Connect API check failed (see log)."
 python3 tool/asc_api.py ensure-bundle-ids >>"$LOG" 2>&1 || fail "Couldn't register the bundle IDs (see log)."
 
+queue_turn hold "Messages++ iOS build"
 if (( checks )); then
   step "Analyzing and testing"
   "$FLUTTER" analyze >>"$LOG" 2>&1 || fail "flutter analyze found problems."
@@ -100,6 +104,7 @@ xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportOptionsPlist "$options"
   || { grep -E "^error:|error: " "$LOG" | tail -8 >&2; fail "Export failed."; }
 ipa="$(ls "$EXPORT"/*.ipa 2>/dev/null | head -1)"
 [[ -n "$ipa" ]] || fail "No .ipa was exported."
+queue_turn release
 mkdir -p "build/releases/$name+$build" && cp "$ipa" "build/releases/$name+$build/messages-plus-plus-$name+$build.ipa"
 
 if (( ! upload )); then step "Done: $ipa"; exit 0; fi

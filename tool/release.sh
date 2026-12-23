@@ -22,6 +22,9 @@
 #   tool/release.sh --production    # Android to everyone on Play (default: internal testing)
 # Options: --no-android --no-ios --no-site --checks --track=alpha|beta
 set -euo pipefail
+# Heavy steps take turns with every other project's on this Mac
+# (~/.claude/hooks/mac-queue.py); without that queue they just run.
+queue_turn() { local q="$HOME/.claude/hooks/mac-queue.py"; [[ ! -x "$q" ]] || "$q" "$@" --pid $$; }
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 command -v flutter >/dev/null || export PATH="$HOME/flutter/bin:$PATH"
@@ -68,8 +71,10 @@ disk_ensure "$need" "$kinds" "$ROOT"
 
 if (( checks )); then
   echo "▸ Analyzing and testing"
+  queue_turn hold "Messages++ checks"
   flutter analyze --no-fatal-infos
   flutter test
+  queue_turn release
 fi
 
 current="$(sed -n 's/^version: *//p' pubspec.yaml | tr -d '[:space:]')"
