@@ -305,7 +305,8 @@ abstract final class OrganizationData {
       await db.delete(t);
     }
     await db.delete('app_settings',
-        where: 'key IN (?, ?)', whereArgs: [OrganizationLinks.refreshedKey, 'org_inbound_since']);
+        where: 'key IN (?, ?, ?)',
+        whereArgs: [OrganizationLinks.refreshedKey, 'org_inbound_since', 'org_replies_caught_up']);
   }
 
   static Future<bool> _any(DatabaseExecutor db) async {

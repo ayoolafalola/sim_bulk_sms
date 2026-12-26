@@ -14,6 +14,7 @@ import '../features/organizations/inbound_forwarder.dart';
 import '../features/organizations/organization_links.dart';
 import '../features/scheduling/schedule_runner.dart';
 import '../features/relay/relay_runner.dart';
+import '../features/replies/campaign_replies.dart';
 import '../features/sms_sending/send_orchestrator.dart';
 import '../platform/contacts_plus/contacts_chat_service.dart';
 import '../platform/contacts_plus/contacts_number_service.dart';
@@ -73,6 +74,11 @@ Future<void> backgroundMain() async {
         }
       },
     );
+    final stops = ReplyStops(
+        db: db,
+        campaigns: campaigns,
+        messages: NativeMessagesService(),
+        region: () async => (await settings.load()).defaultRegion);
     await BackgroundJob(
       host: host,
       sms: sms,
@@ -87,7 +93,13 @@ Future<void> backgroundMain() async {
           contacts: ContactRepository(db),
           groups: GroupRepository(db),
           campaigns: campaigns),
-      shareReplies: replies.share,
+      shareReplies: () async {
+        // Before more goes out: a STOP counts at once, signed in or not.
+        try {
+          await stops.apply();
+        } catch (_) {/* the phone's messages can't be read now: next time */}
+        await replies.share();
+      },
       reportRelay: () => relay().reportResults(),
       claimRelay: () async {
         final r = relay();

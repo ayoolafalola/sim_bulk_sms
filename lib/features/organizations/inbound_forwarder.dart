@@ -90,12 +90,22 @@ class InboundForwarder {
   static const sinceKey = 'org_inbound_since';
   static const _maxAttempts = 20;
 
+  /// Contacts++'s own "organisation": replies to the texts Contacts++ sends
+  /// from its business phone (no other phone gets this link).
+  static const platformId = '00000000-0000-4000-8000-000000000c01';
+
+  /// Set once the last [_catchUp] of replies to Contacts++'s own texts went.
+  /// Forgotten on sign-out, so signing in again looks back once more; the
+  /// server counts each reply once.
+  static const caughtUpKey = 'org_replies_caught_up';
+  static const _catchUp = Duration(days: 30);
+
   /// Queues and sends what may be shared, with the app open or closed. When a
   /// text has arrived, the numbers whose replies may be shared are loaded
   /// first: it may answer a text sent minutes ago. If they can't be loaded the
   /// new texts wait in the phone's message store for the next try.
   Future<int> share() async {
-    if (await _hasNew()) {
+    if (await _catchUpDue() || await _hasNew()) {
       try {
         await links.refresh();
       } on ContactsPlusException {
@@ -120,31 +130,50 @@ class InboundForwarder {
     return false;
   }
 
+  Future<bool> _catchUpDue() async =>
+      await _setting(caughtUpKey) == null &&
+      (await links.cached()).any((l) => l.confirmed && l.organizationId == platformId) &&
+      (await messages?.isDefault() ?? false);
+
+  /// Queues the replies to Contacts++'s own texts from the last 30 days, once:
+  /// those missed while signed out or before the numbers were known.
+  /// Organisations' links are left out: earlier texts are never theirs.
+  Future<int> _catchUpNow() async {
+    final link = (await links.cached()).where((l) => l.organizationId == platformId).toList();
+    final queued = await enqueue(await _incomingSince(_clock().subtract(_catchUp), limit: 200), linked: link);
+    await _setSetting(caughtUpKey, _clock().toUtc().toIso8601String());
+    return queued;
+  }
+
+  Future<List<IncomingText>> _incomingSince(DateTime since, {int limit = 100}) async {
+    final svc = messages!;
+    return [
+      for (final thread in await svc.conversations())
+        if (thread.date.isAfter(since))
+          for (final m in await svc.messages(thread.threadId, limit: limit))
+            if (m.incoming && m.date.isAfter(since))
+              IncomingText(from: m.address, body: m.body, at: m.date, subId: m.subId),
+    ];
+  }
+
   /// Looks for new texts and queues those that may be shared. Returns how many were queued.
   Future<int> scan() async {
     final linked = (await links.cached()).where((l) => l.confirmed).toList();
     final svc = messages;
     final now = _clock();
+    final caughtUp = await _catchUpDue() ? await _catchUpNow() : 0;
     final since = DateTime.tryParse(await _setting(sinceKey) ?? '');
     // Starts from the first link: earlier texts are never shared.
     if (since == null || linked.isEmpty) {
       await _setSetting(sinceKey, now.toUtc().toIso8601String());
-      return 0;
+      return caughtUp;
     }
     if (svc == null || !await svc.isDefault()) return 0;
-    final texts = <IncomingText>[];
-    for (final thread in await svc.conversations()) {
-      if (!thread.date.isAfter(since)) continue;
-      for (final m in await svc.messages(thread.threadId, limit: 100)) {
-        if (m.incoming && m.date.isAfter(since)) {
-          texts.add(IncomingText(from: m.address, body: m.body, at: m.date, subId: m.subId));
-        }
-      }
-    }
+    final texts = await _incomingSince(since);
     final queued = await enqueue(texts, linked: linked);
     final latest = texts.fold<DateTime>(since, (a, t) => t.at.isAfter(a) ? t.at : a);
     await _setSetting(sinceKey, latest.toUtc().toIso8601String());
-    return queued;
+    return caughtUp + queued;
   }
 
   /// Queues the texts that may be shared, each once per organisation.

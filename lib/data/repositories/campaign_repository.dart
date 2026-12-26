@@ -37,6 +37,26 @@ CampaignRecipient recipientFromRow(Map<String, Object?> r) => CampaignRecipient(
     subject: r['rendered_subject'] as String?, sim: r['last_sim'] as String?,
     errorMessage: r['last_error_message'] as String?);
 
+/// One text a campaign sent, for matching the replies to it.
+class CampaignSend {
+  const CampaignSend({required this.campaignId, required this.campaignName, required this.groupKey,
+      required this.recipientName, required this.phone, required this.body, required this.at});
+  final int campaignId;
+  final String campaignName, groupKey, recipientName, phone, body;
+  final DateTime at;
+}
+
+/// A row in the Campaigns list: one campaign, or every day's texts of one
+/// API kind ("API · Outreach") together.
+class CampaignGroup {
+  const CampaignGroup(this.campaign, this.ids);
+  /// The latest one. For several: the total recipients, and the status that
+  /// matters most (sending, then paused, then waiting, else the latest's).
+  final Campaign campaign;
+  /// Every campaign in it, newest first.
+  final List<int> ids;
+}
+
 class CampaignRepository {
   CampaignRepository(this._db);
   final Database _db;
@@ -263,6 +283,81 @@ class CampaignRepository {
   Future<List<Campaign>> recent({int limit = 10}) async =>
       (await _db.query('campaigns', orderBy: 'created_at DESC, id DESC', limit: limit)).map(_fromRow).toList();
 
+  /// What a campaign (alias c) is listed under: texts that arrived through the
+  /// API go by their kind, everything else is on its own.
+  static const groupKeySql = '''CASE WHEN (c.name = 'API' OR c.name LIKE 'API · %') AND EXISTS(
+      SELECT 1 FROM campaign_recipients gr JOIN relay_links gl ON gl.campaign_recipient_id = gr.id
+      WHERE gr.campaign_id = c.id) THEN 'api:' || c.name ELSE 'campaign:' || c.id END''';
+
+  /// The Campaigns list, newest first, with one row for each kind of API text.
+  Future<List<CampaignGroup>> recentGroups({int limit = 10}) async {
+    final rows = await _db.rawQuery('''
+      SELECT k, GROUP_CONCAT(id) AS ids FROM (SELECT c.id, c.created_at, $groupKeySql AS k FROM campaigns c)
+      GROUP BY k ORDER BY MAX(created_at) DESC, MAX(id) DESC LIMIT ?''', [limit]);
+    final groups = <CampaignGroup>[];
+    for (final r in rows) {
+      final ids = [for (final id in '${r['ids']}'.split(',')) int.parse(id)]..sort((a, b) => b.compareTo(a));
+      groups.add(CampaignGroup(_together(await _byIds(ids)), ids));
+    }
+    return groups;
+  }
+
+  Future<int> countGroups() async => Sqflite.firstIntValue(await _db.rawQuery(
+          'SELECT COUNT(DISTINCT k) FROM (SELECT $groupKeySql AS k FROM campaigns c)')) ?? 0;
+
+  /// The campaigns listed together with [id], newest first.
+  Future<List<Campaign>> groupOf(int id) async => [
+        for (final r in await _db.rawQuery('''
+          SELECT * FROM (SELECT c.*, $groupKeySql AS k FROM campaigns c)
+          WHERE k = (SELECT $groupKeySql FROM campaigns c WHERE c.id = ?) ORDER BY id DESC''', [id]))
+          _fromRow(r),
+      ];
+
+  Future<List<Campaign>> _byIds(List<int> ids) async => [
+        for (final r in await _db.rawQuery(
+            'SELECT * FROM campaigns WHERE id IN (${ids.join(',')}) ORDER BY id DESC'))
+          _fromRow(r),
+      ];
+
+  static Campaign _together(List<Campaign> all) {
+    final latest = all.first;
+    if (all.length == 1) return latest;
+    const first = [CampaignStatus.running, CampaignStatus.awaitingUserAction, CampaignStatus.paused, CampaignStatus.ready];
+    final shown = [for (final s in first) ...all.where((c) => c.status == s)].firstOrNull ?? latest;
+    return Campaign(
+        id: latest.id, name: latest.name, messageTemplate: latest.messageTemplate, platform: latest.platform,
+        status: shown.status, pausedReason: shown.pausedReason, resumeAt: shown.resumeAt,
+        recipientCount: all.fold(0, (n, c) => n + c.recipientCount), createdAt: latest.createdAt,
+        channel: latest.channel);
+  }
+
+  /// Every text campaigns sent, oldest first.
+  Future<List<CampaignSend>> sentTexts() async {
+    final rows = await _db.rawQuery('''
+      SELECT r.campaign_id, r.recipient_name_snapshot, r.phone_number_snapshot, r.rendered_message, g.name, g.k,
+        COALESCE((SELECT MAX(a.initiated_at) FROM send_attempts a WHERE a.campaign_recipient_id = r.id), r.updated_at) AS at
+      FROM campaign_recipients r JOIN (SELECT c.id, c.name, $groupKeySql AS k FROM campaigns c) g ON g.id = r.campaign_id
+      WHERE r.channel = 'sms' AND r.status IN ('submitted', 'sent', 'delivered')''');
+    return [
+      for (final r in rows)
+        CampaignSend(
+            campaignId: r['campaign_id'] as int, campaignName: r['name'] as String, groupKey: r['k'] as String,
+            recipientName: r['recipient_name_snapshot'] as String, phone: r['phone_number_snapshot'] as String,
+            body: r['rendered_message'] as String, at: DateTime.parse(r['at'] as String).toLocal()),
+    ]..sort((a, b) => a.at.compareTo(b.at));
+  }
+
+  /// [statusCounts] of several campaigns, by campaign.
+  Future<Map<int, Map<RecipientStatus, int>>> statusCountsOf(Iterable<int> ids) async {
+    final out = <int, Map<RecipientStatus, int>>{for (final id in ids) id: {}};
+    if (out.isEmpty) return out;
+    for (final r in await _db.rawQuery('SELECT campaign_id, status, COUNT(*) AS n FROM campaign_recipients '
+        'WHERE campaign_id IN (${out.keys.join(',')}) GROUP BY campaign_id, status')) {
+      out[r['campaign_id'] as int]![recipientStatusFromDb(r['status'] as String)] = r['n'] as int;
+    }
+    return out;
+  }
+
   Future<int> countByStatus(CampaignStatus s) async => Sqflite.firstIntValue(await _db.rawQuery(
           'SELECT COUNT(*) FROM campaigns WHERE status = ?', [_campaignToDb[s]])) ?? 0;
 
@@ -279,7 +374,7 @@ class CampaignRepository {
     };
   }
 
-  /// Numbers (E.164) that campaigns texted since [since]: replies from them are "campaign replies".
+  /// Numbers (E.164) that campaigns texted since [since], for the "Campaign texts" filter.
   Future<Set<String>> recentlyTextedNumbers(DateTime since) async => {
         for (final r in await _db.rawQuery(
             "SELECT DISTINCT phone_number_snapshot AS p FROM campaign_recipients "

@@ -15,6 +15,9 @@ import '../common/page_layout.dart';
 import '../common/paged_list.dart';
 import '../common/ui.dart';
 import '../birthdays/birthday_wishes_screen.dart';
+import '../replies/campaign_replies.dart';
+import '../replies/replies_view.dart';
+import '../replies/reply_providers.dart';
 import '../setup/setup_banner.dart';
 
 /// The Campaigns tab (home): this week at a glance, what's scheduled, drafts
@@ -29,6 +32,7 @@ class DashboardScreen extends ConsumerStatefulWidget {
 }
 
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
+  bool _replies = false; // the Replies tab
   Set<int>? _selected; // null = not selecting
   List<int> _selectable = const [];
   bool _more = false; // campaigns not loaded yet
@@ -77,13 +81,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   /// Hidden at once; really deleted when the Undo snackbar closes.
-  void _deleteSelected(Set<int> ids) {
+  void _deleteSelected(Set<int> picked) {
+    // A row for several days of API texts deletes them all.
+    final together = ref.read(dashboardStatsProvider).valueOrNull?.together ?? const {};
+    final ids = {for (final id in picked) ...together[id] ?? [id]};
     final pending = ref.read(pendingCampaignDeletesProvider.notifier);
     final repo = ref.read(campaignRepositoryProvider);
     final version = ref.read(dataVersionProvider.notifier);
     pending.state = {...pending.state, ...ids};
     setState(() => _selected = null);
-    final n = ids.length;
+    final n = picked.length;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
       ..showSnackBar(SnackBar(
@@ -167,6 +174,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       _more = loaded.recent.length < loaded.totalCampaigns;
     }
     final selected = _selected;
+    // Texts can be read here only on Android.
+    final hasReplies = ref.watch(messagesServiceProvider) != null;
+    final replies = hasReplies ? ref.watch(campaignRepliesProvider).valueOrNull ?? const [] : const <RepliedCampaign>[];
+    final showReplies = hasReplies && _replies && selected == null;
+    final unreadReplies = replies.fold<int>(0, (n, c) => n + c.unread);
+    final repliedBy = {for (final c in replies) c.campaignId: c.people.length};
 
     return PopScope(
       canPop: selected == null,
@@ -193,9 +206,37 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   trailing: IconButton(
                       tooltip: 'Done',
                       icon: const Icon(Icons.close),
-                      onPressed: () => setState(() => _selected = null))),
+                      onPressed: () => setState(() => _selected = null)))
+            else
+              TabTitle('Campaigns',
+                  trailing: showReplies || (loaded?.recent.isEmpty ?? true)
+                      ? null
+                      : IconButton(
+                          tooltip: 'Select',
+                          icon: const Icon(Icons.checklist),
+                          onPressed: () => setState(() => _selected = {}))),
+            if (hasReplies && selected == null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                child: SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<bool>(
+                    showSelectedIcon: false,
+                    segments: [
+                      const ButtonSegment(
+                          value: false, icon: Icon(Icons.campaign_outlined), label: Text('Campaigns')),
+                      ButtonSegment(
+                          value: true,
+                          icon: const Icon(Icons.quickreply_outlined),
+                          label: Text(unreadReplies > 0 ? 'Replies · $unreadReplies' : 'Replies')),
+                    ],
+                    selected: {_replies},
+                    onSelectionChanged: (v) => setState(() => _replies = v.first),
+                  ),
+                ),
+              ),
             Expanded(
-              child: stats.when(
+              child: showReplies ? const RepliesView() : stats.when(
                 // "Show more" and deletes re-read: keep the list on screen meanwhile.
                 skipLoadingOnReload: true,
                 loading: () => const Center(child: CircularProgressIndicator()),
@@ -232,14 +273,6 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       controller: _scroll,
                       padding: pagePadding(context, extra: fabClearance).copyWith(top: 0),
                       children: [
-                        if (selected == null)
-                          TabTitle('Campaigns',
-                              trailing: shown.isEmpty
-                                  ? null
-                                  : IconButton(
-                                      tooltip: 'Select',
-                                      icon: const Icon(Icons.checklist),
-                                      onPressed: () => setState(() => _selected = {}))),
                         if (selected == null) ...[
                           if (setup != null && !setup.complete) SetupBanner(missing: setup.missingRequired),
                           if (caps != null && !caps.canSendDirectly) _CapabilityNote(caps),
@@ -261,7 +294,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           ],
                           if (sent.isNotEmpty) ...[
                             const SectionLabel('Recent'),
-                            for (final c in sent) pick(c, _CampaignCard(c, s.progress[c.id] ?? const {})),
+                            for (final c in sent) pick(
+                                  c,
+                                  _CampaignCard(c, s.progress[c.id] ?? const {},
+                                      days: s.together[c.id]?.length ?? 1,
+                                      replied: [
+                                        for (final id in s.together[c.id] ?? [c.id]) repliedBy[id] ?? 0
+                                      ].fold(0, (a, b) => a + b))),
                           ],
                           if (more) PagedListFooter(shown: s.recent.length, total: s.totalCampaigns),
                         ],
@@ -445,7 +484,11 @@ class _DraftCard extends StatelessWidget {
 }
 
 class _CampaignCard extends StatelessWidget {
-  const _CampaignCard(this.c, this.counts);
+  const _CampaignCard(this.c, this.counts, {this.days = 1, this.replied = 0});
+
+  /// More than one: this row stands for several days of one kind of API text.
+  final int days;
+  final int replied;
   final Campaign c;
   final Map<RecipientStatus, int> counts;
 
@@ -453,20 +496,16 @@ class _CampaignCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final total = c.recipientCount;
     final done = total - (counts[RecipientStatus.pending] ?? 0);
-    final ok = (counts[RecipientStatus.sent] ?? 0) + (counts[RecipientStatus.delivered] ?? 0);
-    final failed = counts[RecipientStatus.failed] ?? 0;
-    final delivered = counts[RecipientStatus.delivered] ?? 0;
     final detail = [
-      '$total ${total == 1 ? 'person' : 'people'}',
-      if (ok > 0) '$ok sent',
-      if (delivered > 0) '$delivered delivered',
-      if (failed > 0) '$failed failed',
+      days > 1 ? countsText(total, counts, one: 'text', many: 'texts') : countsText(total, counts),
+      if (replied > 0) '$replied replied',
+      if (days > 1) 'last sent ${campaignDay(c.createdAt.toLocal()).replaceFirst('T', 't').replaceFirst('Y', 'y')}',
       if (pausedReasonText(c) case final why?) why,
     ].join(' · ');
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
-        onTap: () => context.push('/campaigns/${c.id}'),
+        onTap: () => context.push(days > 1 ? '/campaign-runs/${c.id}' : '/campaigns/${c.id}'),
         child: Padding(
           padding: const EdgeInsets.all(16),
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [

@@ -22,7 +22,7 @@ import '../common/paged_list.dart';
 import '../common/ui.dart';
 import '../setup/setup_banner.dart';
 
-/// Numbers our campaigns texted in the last 30 days (for the "Campaign replies" filter).
+/// Numbers our campaigns texted in the last 30 days (for the "Campaign texts" filter).
 final _campaignNumbersProvider = FutureProvider<Set<String>>((ref) {
   ref.watch(dataVersionProvider);
   return ref.watch(campaignRepositoryProvider).recentlyTextedNumbers(DateTime.now().subtract(const Duration(days: 30)));
@@ -341,7 +341,7 @@ class _MessagesScreenState extends ConsumerState<MessagesScreen> {
                                 (_Filter.all, 'All'),
                                 (_Filter.unread, 'Unread'),
                                 (_Filter.failed, failed > 0 ? 'Failed · $failed' : 'Failed'),
-                                (_Filter.campaign, 'Campaign replies')
+                                (_Filter.campaign, 'Campaign texts')
                               ])
                                 Padding(
                                   padding: const EdgeInsets.only(right: 8),

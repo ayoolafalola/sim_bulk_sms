@@ -51,6 +51,29 @@ String formatWhen(DateTime t, {DateTime? now}) {
   return sameDay ? hm : '${const ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][t.weekday - 1]} $hm';
 }
 
+/// "Today", "Yesterday", "3 Dec", "3 Dec 2025".
+String campaignDay(DateTime t, {DateTime? now}) {
+  final n = now ?? DateTime.now();
+  final days = DateTime.utc(n.year, n.month, n.day).difference(DateTime.utc(t.year, t.month, t.day)).inDays;
+  if (days == 0) return 'Today';
+  if (days == 1) return 'Yesterday';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return '${t.day} ${months[t.month - 1]}${t.year == n.year ? '' : ' ${t.year}'}';
+}
+
+/// "12 people · 10 sent · 8 delivered · 2 failed".
+String countsText(int total, Map<RecipientStatus, int> counts, {String one = 'person', String many = 'people'}) {
+  final delivered = counts[RecipientStatus.delivered] ?? 0;
+  final ok = (counts[RecipientStatus.sent] ?? 0) + delivered;
+  final failed = counts[RecipientStatus.failed] ?? 0;
+  return [
+    '$total ${total == 1 ? one : many}',
+    if (ok > 0) '$ok sent',
+    if (delivered > 0) '$delivered delivered',
+    if (failed > 0) '$failed failed',
+  ].join(' · ');
+}
+
 /// Why a paused campaign is paused, for the campaign screen. Null if paused by you.
 String? pausedReasonText(Campaign c, {DateTime? now}) {
   if (c.status == CampaignStatus.paused && c.pausedReason == 'interrupted') {

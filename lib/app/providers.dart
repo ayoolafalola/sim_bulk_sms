@@ -47,8 +47,12 @@ class DashboardStats {
   const DashboardStats({
     required this.contacts, required this.groups, required this.drafts, required this.recent,
     this.sentThisWeek = 0, this.deliveredThisWeek = 0, this.progress = const {}, this.totalCampaigns = 0,
+    this.together = const {},
   });
-  /// All campaigns, drafts included: more than [recent] means "Show more".
+  /// Every campaign behind a row that stands for several (each day's texts of
+  /// one API kind), by the row's campaign id.
+  final Map<int, List<int>> together;
+  /// All rows, drafts included: more than [recent] means "Show more".
   final int totalCampaigns;
   final int contacts, groups, drafts;
   /// Newest first, drafts included.
@@ -67,23 +71,47 @@ final dashboardCampaignLimitProvider = StateProvider<int>((ref) => dashboardCamp
 final dashboardStatsProvider = FutureProvider<DashboardStats>((ref) async {
   ref.watch(dataVersionProvider);
   final campaigns = ref.watch(campaignRepositoryProvider);
-  final recent = await campaigns.recent(limit: ref.watch(dashboardCampaignLimitProvider));
+  final rows = await campaigns.recentGroups(limit: ref.watch(dashboardCampaignLimitProvider));
+  final counts = await campaigns.statusCountsOf([for (final g in rows) ...g.ids]);
   final week = await AttemptRepository(ref.watch(databaseProvider))
       .statusCountsSince(DateTime.now().subtract(const Duration(days: 7)));
   return DashboardStats(
     contacts: await ref.watch(contactRepositoryProvider).count(),
     groups: await ref.watch(groupRepositoryProvider).count(),
     drafts: await campaigns.countByStatus(CampaignStatus.draft),
-    recent: recent,
-    totalCampaigns: await campaigns.count(),
+    recent: [for (final g in rows) g.campaign],
+    totalCampaigns: await campaigns.countGroups(),
     sentThisWeek: (week[RecipientStatus.submitted] ?? 0) + (week[RecipientStatus.sent] ?? 0) +
         (week[RecipientStatus.delivered] ?? 0),
     deliveredThisWeek: week[RecipientStatus.delivered] ?? 0,
     progress: {
-      for (final c in recent)
-        if (c.status != CampaignStatus.draft) c.id: await campaigns.statusCounts(c.id),
+      for (final g in rows)
+        if (g.campaign.status != CampaignStatus.draft) g.campaign.id: _sum([for (final id in g.ids) counts[id]!]),
+    },
+    together: {
+      for (final g in rows)
+        if (g.ids.length > 1) g.campaign.id: g.ids,
     },
   );
+});
+
+Map<RecipientStatus, int> _sum(List<Map<RecipientStatus, int>> all) {
+  final out = <RecipientStatus, int>{};
+  for (final e in all.expand((m) => m.entries)) {
+    out[e.key] = (out[e.key] ?? 0) + e.value;
+  }
+  return out;
+}
+
+/// The campaigns listed together with this one, newest first.
+final campaignGroupProvider = FutureProvider.autoDispose.family<List<Campaign>, int>((ref, id) {
+  ref.watch(dataVersionProvider);
+  return ref.watch(campaignRepositoryProvider).groupOf(id);
+});
+
+final campaignCountsProvider = FutureProvider.autoDispose.family<Map<RecipientStatus, int>, int>((ref, id) {
+  ref.watch(dataVersionProvider);
+  return ref.watch(campaignRepositoryProvider).statusCounts(id);
 });
 
 final composerProvider = Provider((ref) => CampaignComposer(

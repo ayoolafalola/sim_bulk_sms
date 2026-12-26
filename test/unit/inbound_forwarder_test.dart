@@ -132,6 +132,35 @@ void main() {
     });
   });
 
+  test("replies to Contacts++'s own texts from the last 30 days go once, an organisation's never", () async {
+    server.links = [
+      {'id': 'p', 'organization': {'id': InboundForwarder.platformId, 'name': 'Contacts++'}, 'confirmed': true},
+      {'id': 'o', 'organization': {'id': 'org', 'name': 'Org'}, 'confirmed': true},
+    ];
+    server.shareable = const [
+      OrgShareable(organizationId: InboundForwarder.platformId, shareAll: false, numbers: ['+2348031111111']),
+      OrgShareable(organizationId: 'org', shareAll: false, numbers: ['+2348032222222']),
+    ];
+    await links.refresh();
+    StoredMessage text(int id, String from, String body, Duration ago) => StoredMessage(
+        id: id, address: from, body: body, date: now.subtract(ago), status: StoredStatus.received);
+    phone.texts.addAll([
+      text(1, '08031111111', 'STOP', const Duration(days: 5)),
+      text(2, '08031111111', 'Old', const Duration(days: 40)),
+      text(3, '08032222222', 'For the organisation', const Duration(days: 5)),
+      text(4, '08039999999', 'Private', const Duration(days: 5)),
+    ]);
+
+    // Contacts++ can't be reached: the catch-up waits.
+    server.failFetch = const ContactsPlusException('offline');
+    expect(await forwarder.share(), 0);
+    server.failFetch = null;
+    expect(await forwarder.share(), 1);
+    expect(server.sent.single['body'], 'STOP');
+    expect(server.sent.single['organization_id'], InboundForwarder.platformId);
+    expect(await forwarder.share(), 0);
+  });
+
   test('the first look only starts the clock: earlier texts are never shared', () async {
     await addLink('org', numbers: ['+2348031111111']);
     phone.texts.add(StoredMessage(

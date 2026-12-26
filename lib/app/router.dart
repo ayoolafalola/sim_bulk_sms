@@ -7,6 +7,8 @@ import '../features/chats/chat_screen.dart';
 import '../features/chats/new_chat_screen.dart';
 import '../features/share/share_target_screen.dart';
 import '../features/campaigns/campaign_editor_screen.dart';
+import '../features/campaigns/campaign_runs_screen.dart';
+import '../features/replies/campaign_replies_screen.dart';
 import '../features/birthdays/birthday_wishes_screen.dart';
 import '../features/contacts/contact_screen.dart';
 import '../features/organizations/organizations_screen.dart';
@@ -131,6 +133,15 @@ final appRouter = GoRouter(navigatorKey: rootNavigatorKey, initialLocation: '/me
                     for (final v in (s.uri.queryParameters['contacts'] ?? '').split(','))
                       if (int.tryParse(v) != null) int.parse(v)
                   })),
+          // Every day's texts of one API kind, and who replied to a campaign.
+          GoRoute(
+              path: 'campaign-runs/:id',
+              parentNavigatorKey: rootNavigatorKey,
+              builder: (c, s) => _withId(s, (id) => CampaignRunsScreen(campaignId: id))),
+          GoRoute(
+              path: 'campaign-replies/:id',
+              parentNavigatorKey: rootNavigatorKey,
+              builder: (c, s) => _withId(s, (id) => CampaignRepliesScreen(campaignId: id))),
           GoRoute(
               path: 'campaigns/:id',
               parentNavigatorKey: rootNavigatorKey,

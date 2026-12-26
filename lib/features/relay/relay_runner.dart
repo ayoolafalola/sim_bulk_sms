@@ -5,6 +5,7 @@ import '../../domain/services/campaign_planner.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/sms/sms_capability_service.dart';
+import '../replies/campaign_replies.dart';
 
 /// Talks to Contacts++ for the phone relay. Abstract for tests.
 abstract interface class RelayTransport {
@@ -147,6 +148,13 @@ class RelayRunner {
       for (final r in await db.query('contacts', columns: ['phone_normalized'], where: "consent_status = 'opted_out'"))
         if (r['phone_normalized'] != null) r['phone_normalized'] as String,
     };
+    // People who replied STOP to a campaign here. Contacts++'s own texts and
+    // organisations' follow the server's list instead: it reads the same
+    // replies, and a sign-in code someone asks for still has to reach them.
+    final repliedStop = {
+      for (final r in await db.query('suppression_list', where: 'reason = ?', whereArgs: [ReplyStops.reason]))
+        r['phone_number_normalized'] as String,
+    };
     // Texts this phone already holds (handed out again by the server because
     // their result wasn't reported yet): never a second campaign for them.
     final held = {
@@ -165,13 +173,15 @@ class RelayRunner {
         for (final j in batch.jobs)
           if (!held.contains(j.id)) j
       ];
+      bool blocked(RelayJob j) =>
+          suppressed.contains(j.to) && (batch.signature || !repliedStop.contains(j.to));
       final keep = [
         for (final j in fresh)
-          if (!suppressed.contains(j.to)) j
+          if (!blocked(j)) j
       ];
       optedOut.addAll([
         for (final j in fresh)
-          if (suppressed.contains(j.to)) {'id': j.id, 'status': 'opted_out', 'error_code': 'opted_out'},
+          if (blocked(j)) {'id': j.id, 'status': 'opted_out', 'error_code': 'opted_out'},
       ]);
       if (keep.isEmpty) continue;
       final name = relayCampaignName(batch);

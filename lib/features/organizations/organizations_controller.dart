@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../app/sending_providers.dart';
 import '../account/account_controller.dart';
+import '../replies/reply_providers.dart';
 import '../workspaces/workspace_api.dart';
 import '../workspaces/workspace_store.dart';
 import 'inbound_forwarder.dart';
@@ -74,7 +75,8 @@ class OrganizationsController {
   /// On open, return and every few minutes. [refreshLinks]: an
   /// `organization_link` push or a reply that might be shareable now.
   Future<void> run({bool refreshLinks = false}) async {
-    if (_busy || !_signedIn) return;
+    if (_busy) return;
+    if (!_signedIn) return _applyStops();
     _busy = true;
     try {
       final links = _ref.read(organizationLinksProvider);
@@ -90,10 +92,18 @@ class OrganizationsController {
 
   /// A text arrived (or the queue has some waiting): share what may be shared.
   Future<void> shareReplies() async {
+    await _applyStops();
     if (!_signedIn) return;
     try {
       await _ref.read(inboundForwarderProvider).share();
     } catch (_) {/* the phone's messages can't be read, or Contacts++ reached, now: next time */}
+  }
+
+  /// Someone replied STOP to a campaign: this phone's campaigns leave them out.
+  Future<void> _applyStops() async {
+    try {
+      if (await _ref.read(replyStopsProvider).apply() > 0) _ref.read(dataVersionProvider.notifier).state++;
+    } catch (_) {/* the phone's messages can't be read now: next time */}
   }
 
   /// Refreshes the workspace list, then syncs [org] (or every one).
