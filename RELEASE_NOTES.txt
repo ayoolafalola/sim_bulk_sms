@@ -1,6 +1,7 @@
 Bug fixes and Performance Upgrades
 
+• Before you send a failed text again, the app checks that it isn't already on its way.
 • Choose which SIMs may send. A SIM that is off is not used, even for texts from the web.
-• Set the delay and limits for each SIM, and for the whole phone.
+• Set the delay and limits for each SIM and the whole phone, and see how much is used.
 • A SIM that refuses 5 texts in a row is paused. Its texts wait, and go when it works again.
-• Names in your message? It now says why texts go one at a time, and can send one text without names to 20 people at once.
+• Names in your message? You can now send one text without names to 20 people at once.

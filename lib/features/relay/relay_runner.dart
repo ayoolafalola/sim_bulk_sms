@@ -15,6 +15,11 @@ abstract interface class RelayTransport {
   Future<List<RelayBatch>> claim();
   Future<void> report(List<Map<String, dynamic>> results);
 
+  /// Asks before texts that didn't go are sent again by hand, so Contacts++
+  /// doesn't also send them: why each shouldn't go, or null when it may.
+  /// Throws when Contacts++ can't be asked.
+  Future<Map<String, String?>> takeBack(List<String> jobIds);
+
   /// Tells Contacts++ which SIMs this phone has ([{slot: 1, label: "MTN NG"}]),
   /// so the web can offer them. Never the SIM's number.
   Future<void> reportSims(List<Map<String, Object?>> sims);
@@ -110,6 +115,17 @@ class ContactsRelayTransport implements RelayTransport {
     final token = await _auth.accessToken();
     if (token == null || results.isEmpty) return;
     await _auth.api.post('/messages-plus/relay/results', {'results': results}, token: token);
+  }
+
+  @override
+  Future<Map<String, String?>> takeBack(List<String> jobIds) async {
+    final token = await _auth.accessToken();
+    if (token == null) throw const ContactsPlusException('Not signed in to Contacts++.');
+    final data = (await _auth.api.post('/messages-plus/relay/retries', {'ids': jobIds}, token: token))['data'] as Map;
+    return {
+      for (final r in (data['results'] as List).cast<Map>())
+        '${r['id']}': r['ok'] == true ? null : '${r['reason'] ?? 'unknown'}',
+    };
   }
 
   @override
@@ -312,6 +328,45 @@ class RelayRunner {
     await b.commit(noResult: true);
     return results.length;
   }
+
+  /// Before [recipientIds] are sent again by hand: which of them came from
+  /// Contacts++, and why it says not to send one (null: go ahead, its own
+  /// retry is off and the result counts there). Others aren't in the answer.
+  /// Throws when it can't be asked.
+  Future<Map<int, String?>> takeBack(List<int> recipientIds) async {
+    final jobs = <String, int>{};
+    for (var i = 0; i < recipientIds.length; i += 500) {
+      final some = recipientIds.sublist(i, (i + 500).clamp(0, recipientIds.length));
+      for (final r in await db.query('relay_links',
+          columns: ['job_id', 'campaign_recipient_id'],
+          where: 'campaign_recipient_id IN (${List.filled(some.length, '?').join(',')})',
+          whereArgs: some)) {
+        jobs[r['job_id'] as String] = r['campaign_recipient_id'] as int;
+      }
+    }
+    final ids = jobs.keys.toList(), out = <int, String?>{};
+    for (var i = 0; i < ids.length; i += 200) {
+      final some = ids.sublist(i, (i + 200).clamp(0, ids.length));
+      final answers = await transport.takeBack(some);
+      for (final id in some) {
+        final reason = answers.containsKey(id) ? answers[id] : 'unknown';
+        out[jobs[id]!] = reason;
+        if (reason == null) {
+          await db.update('relay_links', {'reported': 'claimed'}, where: 'job_id = ?', whereArgs: [id]);
+        }
+      }
+    }
+    return out;
+  }
+
+  /// The people in this campaign whose text came from Contacts++.
+  Future<Set<int>> fromContacts(int campaignId) async => {
+        for (final r in await db.rawQuery(
+            'SELECT l.campaign_recipient_id AS id FROM relay_links l '
+            'JOIN campaign_recipients r ON r.id = l.campaign_recipient_id WHERE r.campaign_id = ?',
+            [campaignId]))
+          r['id'] as int,
+      };
 
   static String? _lastSims;
 

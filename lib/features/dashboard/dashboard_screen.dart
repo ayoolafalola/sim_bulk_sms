@@ -18,6 +18,7 @@ import '../birthdays/birthday_wishes_screen.dart';
 import '../replies/campaign_replies.dart';
 import '../replies/replies_view.dart';
 import '../replies/reply_providers.dart';
+import '../settings/send_usage.dart';
 import '../setup/setup_banner.dart';
 
 /// The Campaigns tab (home): this week at a glance, what's scheduled, drafts
@@ -283,6 +284,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         else ...[
                           if (selected == null) ...[
                             _WeekCard(stats: s, dailyLimit: settings?.overall.dailyLimit ?? 0),
+                            if (settings != null && settings.numberId == null && (caps?.canSendDirectly ?? false))
+                              UsageSummary(settings: settings, onTap: () => context.push('/settings/send')),
                             if (schedules.isNotEmpty) ...[
                               const SectionLabel('Scheduled'),
                               for (final i in schedules) _ScheduleCard(i),

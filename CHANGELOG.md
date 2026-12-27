@@ -213,3 +213,11 @@
 - **20 at once:** with names in the text, the app says why texts go one at a time and offers the same texts together, or one text
   without names (shown first, to change) for up to 20 people at once.
 - A result that arrives as a campaign is cancelled no longer changes it back to finished.
+
+## Send again without duplicates, and use of the limits shown
+- **Send again:** for a text that came through Contacts++, the app asks it first (`/messages-plus/relay/retries`). Its own retry is then
+  called off and the result is reported afresh; or the app says why not (already being sent again, went another way, a sign-in code,
+  opted out). When it can't be asked, the person decides. The campaign's Send again no longer copies such texts while some didn't go;
+  other campaigns offer "Only the ones it didn't reach".
+- **Usage:** each SIM in Send settings shows "Last hour 42 of 100 · last 24 hours 180 of 300" with a bar, and when sending starts again
+  once a limit is reached; the whole phone's is under Advanced. Campaigns has one line per SIM that is on. Re-read every 10 seconds.

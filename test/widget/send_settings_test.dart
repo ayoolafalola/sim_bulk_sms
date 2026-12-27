@@ -85,6 +85,9 @@ void main() {
     saved = await t.runAsync(settings.load);
     expect((saved!.phoneDailyLimit, saved.phoneHourlyLimit), (300, 0));
 
+    expect(find.text('Last hour 0 · last 24 hours 0 of 300'), findsOneWidget); // the whole phone
+    expect(find.text('Last hour 0 of 40 · last 24 hours 0 of 300'), findsOneWidget); // Airtel, without tapping it
+
     // None on: says that texts wait.
     await t.ensureVisible(find.text('SIM 2 · Airtel'));
     await t.tap(find.byType(Switch).at(1));

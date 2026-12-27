@@ -12,6 +12,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/fakes.dart';
 
 class _Transport implements RelayTransport {
+  @override
+  Future<Map<String, String?>> takeBack(List<String> jobIds) async => {for (final id in jobIds) id: null};
   List<RelayBatch> waiting = [];
   final reports = <Map<String, dynamic>>[];
   @override

@@ -59,6 +59,41 @@ DateTime estimateFinish({
   return t;
 }
 
+/// How much of a SIM's (or the whole phone's) limits is used at [now].
+class SendUsage {
+  const SendUsage({required this.hour, required this.day, required this.hourlyLimit, required this.dailyLimit, this.hit});
+
+  factory SendUsage.of({required List<DateTime> sent, required SendSettings settings, required DateTime now}) => SendUsage(
+        hour: sent.where((t) => now.difference(t) < _hour).length,
+        day: sent.where((t) => now.difference(t) < _day).length,
+        hourlyLimit: settings.hourlyLimit,
+        dailyLimit: settings.dailyLimit,
+        hit: checkLimits(sent: sent, now: now, settings: settings),
+      );
+
+  final int hour, day, hourlyLimit, dailyLimit;
+
+  /// The limit reached, and when sending starts again.
+  final LimitHit? hit;
+
+  double get _hourShare => hourlyLimit > 0 ? hour / hourlyLimit : 0;
+  double get _dayShare => dailyLimit > 0 ? day / dailyLimit : 0;
+
+  /// The fuller of the two limits, 0–1; null when neither is set.
+  double? get share => hourlyLimit <= 0 && dailyLimit <= 0
+      ? null
+      : (_hourShare > _dayShare ? _hourShare : _dayShare).clamp(0, 1).toDouble();
+
+  /// "Last hour 42 of 100 · last 24 hours 180 of 300"
+  String get text => 'Last hour $hour${hourlyLimit > 0 ? ' of $hourlyLimit' : ''} · '
+      'last 24 hours $day${dailyLimit > 0 ? ' of $dailyLimit' : ''}';
+
+  /// The limit closest to being reached: "180 of 300 in 24 hours".
+  String get shortText => hourlyLimit > 0 && _hourShare > _dayShare
+      ? '$hour of $hourlyLimit in an hour'
+      : '$day${dailyLimit > 0 ? ' of $dailyLimit' : ''} in 24 hours';
+}
+
 String formatDuration(Duration d) {
   if (d.inMinutes < 1) return 'less than a minute';
   if (d.inHours < 1) return '${d.inMinutes} min';

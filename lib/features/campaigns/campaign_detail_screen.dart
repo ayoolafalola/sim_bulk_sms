@@ -27,6 +27,7 @@ import '../common/ui.dart';
 import 'campaign_labels.dart';
 import '../common/page_layout.dart';
 import '../pro/pro_screen.dart';
+import '../relay/relay_controller.dart';
 import '../sms_sending/send_orchestrator.dart';
 import '../sms_sending/sim_health.dart';
 
@@ -603,11 +604,32 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   }
 
   Future<void> _sendAgain(Campaign c) async {
-    final audience = await ref.read(campaignRepositoryProvider).audience(c.id);
+    final campaigns = ref.read(campaignRepositoryProvider);
+    final audience = await campaigns.audience(c.id);
+    final unsent = [
+      for (final r in await campaigns.recipients(c.id))
+        if (r.status == RecipientStatus.failed || r.status == RecipientStatus.cancelled) r,
+    ];
+    // A copy of texts from Contacts++ would go on top of its own retries, so
+    // those that didn't go are sent again first.
+    final fromContacts = unsent.isNotEmpty && (await ref.read(relayRunnerProvider).fromContacts(c.id)).isNotEmpty;
     if (!mounted) return;
+    if (fromContacts) return _sendUnsentAgain(unsent);
+    var onlyUnsent = false;
     final mode = await showDialog<ResendMode>(
       context: context,
       builder: (ctx) => SimpleDialog(title: const Text('Send again to…'), children: [
+        if (unsent.isNotEmpty && unsent.length < c.recipientCount)
+          SimpleDialogOption(
+            onPressed: () {
+              onlyUnsent = true;
+              Navigator.pop(ctx);
+            },
+            child: ListTile(
+              title: Text(unsent.length == 1 ? 'Only the one it didn\'t reach' : 'Only the ${unsent.length} it didn\'t reach'),
+              subtitle: const Text('Same message. The others don\'t get it again.'),
+            ),
+          ),
         SimpleDialogOption(
           onPressed: () => Navigator.pop(ctx, ResendMode.sameRecipients),
           child: const ListTile(
@@ -625,6 +647,7 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           ),
       ]),
     );
+    if (onlyUnsent) return _sendUnsentAgain(unsent);
     if (mode == null) return;
     setState(() => _busy = true);
     try {
@@ -642,12 +665,71 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
     }
   }
 
+  /// Sends texts that didn't go again. Those that came from Contacts++ are
+  /// asked for first: it may be sending them again itself, or by another way.
+  Future<void> _sendUnsentAgain(List<CampaignRecipient> unsent) async {
+    if (_busy || unsent.isEmpty) return;
+    setState(() => _busy = true);
+    try {
+      final runner = ref.read(relayRunnerProvider);
+      var go = unsent;
+      final refused = <String>[];
+      final unchecked = <CampaignRecipient>[];
+      Map<int, String?> answers;
+      try {
+        answers = await runner.takeBack([for (final r in unsent) r.id]);
+      } catch (_) {
+        final linked = await runner.fromContacts(_id);
+        answers = {for (final r in unsent) if (linked.contains(r.id)) r.id: 'unknown'};
+      }
+      go = [];
+      for (final r in unsent) {
+        final reason = answers[r.id];
+        if (reason == null) {
+          go.add(r);
+        } else if (reason == 'unknown') {
+          unchecked.add(r);
+        } else {
+          refused.add(reason);
+        }
+      }
+      if (unchecked.isNotEmpty) {
+        final n = unchecked.length;
+        if (!mounted) return;
+        if (await _confirm(
+            'Send without checking?',
+            '${n == 1 ? 'This text' : '$n of these texts'} came through Contacts++, which couldn\'t say whether '
+                '${n == 1 ? 'it has' : 'they have'} been sent another way. Sending now could deliver '
+                '${n == 1 ? 'it' : 'them'} twice.',
+            'Send anyway')) {
+          go.addAll(unchecked);
+        }
+      }
+      final attempts = ref.read(attemptRepositoryProvider);
+      for (final r in go) {
+        await attempts.requeue(r.id);
+      }
+      await attempts.finalizeCampaign(_id);
+      if (refused.isNotEmpty) {
+        _snack(notSentAgainText(refused, going: go.length));
+      } else if (go.isNotEmpty) {
+        _snack(go.length == 1 ? 'Ready to go again.' : '${go.length} texts are ready to go again.');
+      }
+    } on AttemptRefusedException catch (e) {
+      _snack(e.message);
+    } finally {
+      _refresh();
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
   Future<void> _recipientAction(CampaignRecipient r, String action) async {
     final attempts = ref.read(attemptRepositoryProvider);
     try {
       switch (action) {
         case 'retry':
-          await attempts.requeue(r.id);
+          await _sendUnsentAgain([r]);
+          return;
         case 'retry_unknown':
           if (!await _confirm('Send again?',
               'This message may already have reached ${r.name}. Sending again could deliver it twice.', 'Send again')) {

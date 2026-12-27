@@ -273,6 +273,8 @@ class _Failing extends _Server {
 }
 
 class _Relay implements RelayTransport {
+  @override
+  Future<Map<String, String?>> takeBack(List<String> jobIds) async => {for (final id in jobIds) id: null};
   List<RelayBatch> waiting = [];
   @override
   Future<List<RelayBatch>> claim() async {

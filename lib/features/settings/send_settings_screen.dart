@@ -14,6 +14,7 @@ import '../numbers/number_ui.dart';
 import '../campaigns/campaign_labels.dart';
 import '../common/page_layout.dart';
 import '../sms_sending/sim_health.dart';
+import 'send_usage.dart';
 
 /// "NG (+234)" for every country the phone-number library knows, sorted by code.
 final List<({String code, String label})> countryOptions = [
@@ -42,9 +43,6 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   SendSettings? _s;
   Timer? _saveDebounce;
 
-  /// Texts sent in the last hour and day, by slot; null for the whole phone.
-  Map<int?, ({int hour, int day})> _usage = const {};
-
   /// SIMs in this phone; empty until known (or where they can't be listed).
   List<SimSubscription> _subs = const [];
   Map<int, SimState> _health = const {};
@@ -68,7 +66,6 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
 
   Future<void> _load() async {
     final s = await _repo.load();
-    final attempts = ref.read(attemptRepositoryProvider);
     var sims = const <SimSubscription>[];
     try {
       final sms = ref.read(smsServiceProvider);
@@ -76,18 +73,11 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
         sims = [...await sms.getAvailableSubscriptions()]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
       }
     } catch (_) {/* no SIM list on this phone: the card explains */}
-    final now = DateTime.now();
-    final usage = <int?, ({int hour, int day})>{};
-    for (final slot in <int?>[null, for (final x in sims) x.slot]) {
-      final sent = await attempts.sendTimesSince(now.subtract(const Duration(hours: 24)), slot: slot);
-      usage[slot] = (hour: sent.where((t) => now.difference(t) < const Duration(hours: 1)).length, day: sent.length);
-    }
     final health = SimHealth.read(await _repo.simHealth());
     if (!mounted) return;
     setState(() {
       _s = s;
       _subs = sims;
-      _usage = usage;
       _health = health;
     });
   }
@@ -114,11 +104,6 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
     await _load();
   }
 
-  String _usageText(int? slot) {
-    final u = _usage[slot];
-    return u == null ? '' : 'Sent: ${u.hour} in the last hour, ${u.day} in the last 24 hours.';
-  }
-
   Future<void> _editSim(SimSubscription sim) => showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
@@ -129,8 +114,6 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
             top: false,
             child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(simName(sim), style: Theme.of(ctx).textTheme.titleLarge),
-              const SizedBox(height: 4),
-              Text(_usageText(sim.slot), style: Theme.of(ctx).textTheme.bodySmall),
               const SizedBox(height: 12),
               LimitsEditor(
                 value: _s!.forSlot(sim.slot),
@@ -169,6 +152,10 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
           ),
         ]),
       ),
+      if (on)
+        Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+            child: UsageLine(slot: sim.slot, settings: s.forSlot(sim.slot))),
       if (on && health != null && health.paused)
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
@@ -266,7 +253,7 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
                   style: small),
               const SizedBox(height: 8),
               LimitsEditor(value: s, onChanged: _update),
-              Text(_usageText(null), style: small),
+              UsageLine(slot: null, settings: s),
             ]),
           ),
         )
@@ -363,9 +350,10 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
             childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             children: [
               Text(
-                  'For all SIMs together, on top of each SIM\'s own limits. Whichever is reached first applies. '
-                  '${_usageText(null)}',
+                  'For all SIMs together, on top of each SIM\'s own limits. Whichever is reached first applies.',
                   style: small),
+              const SizedBox(height: 8),
+              UsageLine(slot: null, settings: phone),
               LimitsEditor(
                 value: phone,
                 minDelay: 0,

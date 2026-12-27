@@ -75,6 +75,25 @@ String waitText(LimitKind k, DateTime resumeAt, {bool email = false, DateTime? n
   };
 }
 
+/// Why texts from Contacts++ weren't sent again by hand; [going] others were.
+String notSentAgainText(List<String> reasons, {int going = 0}) {
+  final n = reasons.length, one = n == 1;
+  final why = switch (reasons.toSet().length == 1 ? reasons.first : '') {
+    'already' => one
+        ? 'This text is already being sent again, or went, so it wasn\'t sent twice.'
+        : '$n texts are already being sent again, or went, so they weren\'t sent twice.',
+    'another_way' => one
+        ? 'This text went another way, so it wasn\'t sent twice.'
+        : '$n texts went another way, so they weren\'t sent twice.',
+    'code' => one
+        ? 'Sign-in codes go another way when a SIM refuses them, and this one may be old.'
+        : '$n sign-in codes weren\'t sent again: they go another way, and may be old.',
+    'opted_out' => one ? 'This person asked not to be texted.' : '$n people asked not to be texted.',
+    _ => '$n texts weren\'t sent again: they went another way, are already being sent again, or may not be sent.',
+  };
+  return going == 0 ? why : '$why ${going == 1 ? 'The other one is' : 'The other $going are'} ready to go again.';
+}
+
 /// "14:32" today, otherwise "Thu 09:10".
 String formatWhen(DateTime t, {DateTime? now}) {
   final n = now ?? DateTime.now();

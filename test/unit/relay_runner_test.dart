@@ -22,6 +22,15 @@ class _Transport implements RelayTransport {
   @override
   Future<void> report(List<Map<String, dynamic>> results) async => reports.addAll(results);
 
+  Map<String, String?>? answers;
+  final asked = <String>[];
+  @override
+  Future<Map<String, String?>> takeBack(List<String> jobIds) async {
+    asked.addAll(jobIds);
+    if (answers == null) throw Exception('offline');
+    return answers!;
+  }
+
   final simReports = <List<Map<String, Object?>>>[];
   @override
   Future<void> reportSims(List<Map<String, Object?>> sims) async => simReports.add(sims);
@@ -60,6 +69,30 @@ void main() {
     expect(transport.reports, [
       {'id': 'j2', 'status': 'opted_out', 'error_code': 'opted_out'},
     ]);
+  });
+
+  test('a text sent again by hand is asked for first, and its result is reported afresh', () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', jobs: [
+        RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi'),
+        RelayJob(id: 'j2', to: '+2348032222222', body: 'Hi'),
+      ]),
+    ];
+    final id = (await runner.claim()).single;
+    final people = await campaigns.recipients(id);
+    await db.update('campaign_recipients', {'status': 'failed', 'last_error_code': 'generic_failure'});
+    await runner.reportResults();
+    transport.reports.clear();
+    expect(await runner.fromContacts(id), {people[0].id, people[1].id});
+
+    await expectLater(runner.takeBack([people[0].id]), throwsException);
+    transport.answers = {'j1': null, 'j2': 'already'};
+    expect(await runner.takeBack([people[0].id, people[1].id, 999]), {people[0].id: null, people[1].id: 'already'});
+
+    await db.update('campaign_recipients', {'status': 'delivered', 'last_error_code': null},
+        where: 'id = ?', whereArgs: [people[0].id]);
+    await runner.reportResults();
+    expect([for (final r in transport.reports) (r['id'], r['status'])], [('j1', 'sent'), ('j1', 'delivered')]);
   });
 
   test('a text handed out again is not made into a second campaign', () async {
