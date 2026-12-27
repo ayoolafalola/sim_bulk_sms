@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -10,12 +11,14 @@ import '../data/repositories/schedule_repository.dart';
 import '../data/repositories/settings_repository.dart';
 import '../features/birthdays/birthday_runner.dart';
 import '../features/campaigns/campaign_composer.dart';
+import '../features/campaigns/campaign_labels.dart';
 import '../features/organizations/inbound_forwarder.dart';
 import '../features/organizations/organization_links.dart';
 import '../features/scheduling/schedule_runner.dart';
 import '../features/relay/relay_runner.dart';
 import '../features/replies/campaign_replies.dart';
 import '../features/sms_sending/send_orchestrator.dart';
+import '../features/sms_sending/sim_health.dart';
 import '../platform/contacts_plus/contacts_chat_service.dart';
 import '../platform/contacts_plus/contacts_number_service.dart';
 import '../platform/contacts_plus/contacts_plus_auth.dart';
@@ -44,6 +47,14 @@ Future<void> backgroundMain() async {
     final sms = AndroidSmsService();
     final settings = SettingsRepository(db);
     final gmail = GoogleGmailAuth();
+    RelayRunner relay() =>
+        RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
+    Future<void> reportSims() async {
+      try {
+        await relay().reportSims(await sms.getAvailableSubscriptions(),
+            cfg: await settings.load(), health: SimHealth.read(await settings.simHealth()));
+      } catch (_) {/* offline or signed out: told on the next change or wake-up */}
+    }
     final orchestrator = SendOrchestrator(
       sms: sms, attempts: attempts, campaigns: campaigns, settings: settings,
       emailSender: () async => emailSenderFor(await settings.loadEmail(), gmail: gmail),
@@ -52,9 +63,12 @@ Future<void> backgroundMain() async {
       chatFirstEnabled: settings.chatFirst,
       // Campaigns sent from the Contacts++ number (Send settings or the campaign).
       numbers: ContactsNumberSender(ContactsNumberService(ContactsPlusAuth())),
+      onSimChange: (change, state) async {
+        if (simChangeText(change, state) case final n?) await host.notifyResult(n.title, n.text);
+        // Contacts++ tells the owner by email. Never holds up sending.
+        unawaited(reportSims());
+      },
     )..start();
-    RelayRunner relay() =>
-        RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
     final composer = CampaignComposer(
         contacts: ContactRepository(db),
         groups: GroupRepository(db),
@@ -102,6 +116,7 @@ Future<void> backgroundMain() async {
       },
       reportRelay: () => relay().reportResults(),
       claimRelay: () async {
+        await reportSims(); // before claiming: it may name only the SIMs that are on
         final r = relay();
         return {...await r.claim(), ...await r.unstarted()}.toList();
       },

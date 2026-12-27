@@ -165,8 +165,11 @@ void main() {
     expect(find.text('Turn on automatic sending'), findsOneWidget);
 
     await t.tap(find.text('Open next message (1 of 2)'));
-    await settle(t, until: find.text('Start'));
-    await t.tap(find.text('Start'));
+    // Says why they go one at a time, and offers the same text for everyone.
+    await settle(t, until: find.text('One at a time'));
+    expect(find.textContaining("Each person's text is different"), findsOneWidget);
+    expect(find.text('Without names, 20 at once'), findsOneWidget);
+    await t.tap(find.text('One at a time'));
     await settle(t, until: find.text('Did you send it to Ada?'));
     expect(messages.opened, [('+2341', 'Hi Ada\nSent via messages.comeriver.com')]); // free app: signature added
     await t.tap(find.text('Sent'));
@@ -204,6 +207,31 @@ void main() {
     await settle(t, until: find.text('Send again'));
     final counts = (await t.runAsync(() => CampaignRepository(db).statusCounts(id)))!;
     expect(counts, {RecipientStatus.sent: 3});
+  });
+
+  testWidgets('SMS off, a name in each text: without names, everyone goes in one message', (t) async {
+    await openDb(t, onboarded: true);
+    late int id;
+    await t.runAsync(() async {
+      final repo = CampaignRepository(db);
+      id = await repo.createDraft(name: 'Choir', template: 'Hi {first_name}, practice at 6', platform: 'android');
+      await repo.saveSnapshot(id, const [
+        SnapshotRecipient(name: 'Ada', phoneE164: '+2341', renderedMessage: 'Hi Ada, practice at 6'),
+        SnapshotRecipient(name: 'Bola', phoneE164: '+2342', renderedMessage: 'Hi Bola, practice at 6'),
+      ]);
+    });
+    final messages = FakeMessagesApp();
+    await app(t, FakeBackground(nothingGranted), messages: messages);
+    appRouter.go('/campaigns/$id');
+    await settle(t, until: find.text('Open next message (1 of 2)'));
+    await t.tap(find.text('Open next message (1 of 2)'));
+    await settle(t, until: find.text('Without names, 20 at once'));
+    await t.tap(find.text('Without names, 20 at once'));
+    await settle(t, until: find.text('Use this text'));
+    expect(find.widgetWithText(TextField, 'Hi, practice at 6'), findsOneWidget);
+    await t.tap(find.text('Use this text'));
+    await settle(t, until: find.text('Did you send it to these 2 people?'));
+    expect(messages.opened, [('+2341,+2342', 'Hi, practice at 6\nSent via messages.comeriver.com')]);
   });
 
   testWidgets('while a campaign sends, the screen refreshes without flashing a spinner', (t) async {

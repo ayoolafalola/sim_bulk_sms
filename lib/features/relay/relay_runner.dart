@@ -5,7 +5,9 @@ import '../../domain/services/campaign_planner.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
 import '../../platform/sms/sms_capability_service.dart';
+import '../../domain/models/send_settings.dart';
 import '../replies/campaign_replies.dart';
+import '../sms_sending/sim_health.dart';
 
 /// Talks to Contacts++ for the phone relay. Abstract for tests.
 abstract interface class RelayTransport {
@@ -357,12 +359,23 @@ class RelayRunner {
         WHERE l.organization_id = ?)''', [now, organizationId]);
   }
 
-  /// Tells Contacts++ which SIMs this phone has, when that changed since the
-  /// last time this app ran it (and once per run).
-  Future<void> reportSims(List<SimSubscription> subs) async {
+  /// Tells Contacts++ which SIMs may send ([cfg]: only those turned on in Send
+  /// settings; it doesn't hear of the others) and how each is doing
+  /// ([health]), when that changed since the last time this app ran it (and
+  /// once per run).
+  Future<void> reportSims(List<SimSubscription> subs,
+      {SendSettings cfg = const SendSettings(), Map<int, SimState> health = const {}}) async {
+    if (subs.isEmpty) return; // the phone doesn't list them
     final sims = <Map<String, Object?>>[
       for (final s in [...subs]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex)))
-        if (s.slotIndex >= 0) {'slot': s.slotIndex + 1, 'label': _label(s)},
+        if (s.slotIndex >= 0 && cfg.isOn(s.slot))
+          {
+            'slot': s.slot,
+            'label': _label(s),
+            'state': (health[s.slot] ?? const SimState()).name,
+            if ((health[s.slot]?.refused ?? 0) > 0) 'refused': health[s.slot]!.refused,
+            if (health[s.slot]?.reason case final why?) 'reason': _cut(why, 255),
+          },
     ];
     final key = '$sims';
     if (key == _lastSims) return;

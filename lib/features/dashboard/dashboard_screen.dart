@@ -282,7 +282,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                           _Welcome(contacts: s.contacts)
                         else ...[
                           if (selected == null) ...[
-                            _WeekCard(stats: s, dailyLimit: settings?.dailyLimit ?? 0),
+                            _WeekCard(stats: s, dailyLimit: settings?.overall.dailyLimit ?? 0),
                             if (schedules.isNotEmpty) ...[
                               const SectionLabel('Scheduled'),
                               for (final i in schedules) _ScheduleCard(i),

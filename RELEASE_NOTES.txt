@@ -1,5 +1,6 @@
-Bug fixes and improvements. Someone who replies STOP to a campaign is left out of your next campaigns from this phone.
+Bug fixes and Performance Upgrades
 
-New where Messages++ handles your texts: a Replies tab in Campaigns. See which campaigns people answered, what each person was sent and what they wrote, then open the conversation to answer.
-
-Texts sent through the API now share one row for each kind, with each day inside.
+• Choose which SIMs may send. A SIM that is off is not used, even for texts from the web.
+• Set the delay and limits for each SIM, and for the whole phone.
+• A SIM that refuses 5 texts in a row is paused. Its texts wait, and go when it works again.
+• Names in your message? It now says why texts go one at a time, and can send one text without names to 20 people at once.

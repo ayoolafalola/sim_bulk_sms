@@ -132,9 +132,16 @@ void main() {
   late FakeSms sms;
   final sleeps = <Duration>[];
 
-  SendOrchestrator orchestrator() => SendOrchestrator(
-      sms: sms, attempts: attempts, campaigns: campaigns, settings: settings, sleep: (d) async => sleeps.add(d))
-    ..start();
+  SendOrchestrator orchestrator() {
+    final o = SendOrchestrator(
+        sms: sms, attempts: attempts, campaigns: campaigns, settings: settings, sleep: (d) async => sleeps.add(d))
+      ..start();
+    addTearDown(() async {
+      await pumpEventQueue();
+      await o.flushEvents();
+    });
+    return o;
+  }
 
   Future<int> campaign(int n) async {
     final id = await campaigns.createDraft(name: 'Big', template: 'x', platform: 'android');
@@ -201,24 +208,24 @@ void main() {
 
   test('one SIM chosen in Send settings or on the web: every text goes from it', () async {
     final dual = sms = FakeDualSim();
-    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(slot: 2));
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0, simRules: {2: SimRule()}, otherSimsOn: false));
     expect((await settings.load()).simSlot, 2);
     await orchestrator().runAndroid(await campaign(3));
     expect(dual.simsUsed, [2, 2, 2]);
 
-    // The web's choice wins over Send settings: here, every SIM in turn.
+    // The web can't use a SIM that is off here, whatever it asks for.
     dual.simsUsed.clear();
     final fromWeb = await campaign(2);
     await campaigns.setSimChoice(fromWeb, 'all');
     await orchestrator().runAndroid(fromWeb);
-    expect(dual.simsUsed, [1, 2]);
+    expect(dual.simsUsed, [2, 2]);
 
-    // A SIM that isn't in the phone: the phone's default, so the texts still go.
+    // Nor one that isn't in the phone: the one that is on sends.
     dual.simsUsed.clear();
     final gone = await campaign(1);
     await campaigns.setSimChoice(gone, '3');
     await orchestrator().runAndroid(gone);
-    expect(dual.simsUsed, [null]);
+    expect(dual.simsUsed, [2]);
     expect(dual.sentTo, hasLength(6));
   });
 
@@ -314,7 +321,7 @@ void main() {
   test('the Contacts++ number chosen in Send settings sends every text, on any phone, without the SIM', () async {
     sms = FakeIphone();
     final numbers = FakeNumbers();
-    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 1, dailyLimit: 0).withSims(number: 'n1'));
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 1, dailyLimit: 0).withNumber('n1'));
     expect((await settings.load()).simChoice, 'number:n1');
     final id = await campaign(3);
     final o = SendOrchestrator(
@@ -333,7 +340,7 @@ void main() {
 
   test('out of call credit, sending from the number pauses instead of failing the rest', () async {
     final numbers = FakeNumbers(refuseAfter: 1);
-    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(number: 'n1'));
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withNumber('n1'));
     final id = await campaign(3);
     await SendOrchestrator(
             sms: sms,
@@ -352,7 +359,7 @@ void main() {
 
   test("a SIM chosen on the web wins over the number in Send settings", () async {
     final numbers = FakeNumbers();
-    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withSims(number: 'n1'));
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 0, dailyLimit: 0).withNumber('n1'));
     final id = await campaign(1);
     await campaigns.setSimChoice(id, 'all');
     await SendOrchestrator(

@@ -251,7 +251,7 @@ class _ScheduleEditorScreenState extends ConsumerState<ScheduleEditorScreen> {
                         'Carrier charges apply to every run.'),
                 if (_kind == ScheduleKind.weekly)
                   const Text('Each run goes to whoever is in the groups at that time, minus opted-out and suppressed numbers.'),
-                if (ref.watch(sendSettingsProvider).valueOrNull case final cfg?
+                if (ref.watch(sendSettingsProvider).valueOrNull?.overall case final cfg?
                     when cfg.dailyLimit > 0 && _perRun!.messages > cfg.dailyLimit) ...[
                   const SizedBox(height: 8),
                   Text(

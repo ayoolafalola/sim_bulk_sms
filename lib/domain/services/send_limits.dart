@@ -1,8 +1,10 @@
 import '../models/send_settings.dart';
 
-enum LimitKind { hourly, daily }
+/// Why sending waits: a send limit, a SIM that keeps refusing texts, or no SIM
+/// in the phone that may send.
+enum LimitKind { hourly, daily, simRefusing, noSim }
 
-/// Sending must wait: which limit, and when the next message may go.
+/// Sending must wait: why, and when the next message may go.
 class LimitHit {
   const LimitHit(this.kind, this.resumeAt, {this.email = false});
   final LimitKind kind;

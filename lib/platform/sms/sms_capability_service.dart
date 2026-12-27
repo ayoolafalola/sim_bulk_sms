@@ -1,3 +1,4 @@
+import '../../domain/models/send_settings.dart';
 import '../../domain/models/statuses.dart';
 
 enum SmsPlatform { android, ios }
@@ -25,9 +26,13 @@ class SmsCapabilities {
 }
 
 class SimSubscription {
-  const SimSubscription({required this.id, required this.slotIndex, this.label, this.carrier, this.countryIso});
+  const SimSubscription({required this.id, required this.slotIndex, this.label, this.carrier, this.countryIso, this.isDefault = false});
   final int id;          // device-specific; NOT a permanent SIM identity
   final int slotIndex;
+  /// The slot as people know it ("SIM 1"), and as Send settings and the web give it.
+  int get slot => slotIndex + 1;
+  /// The phone's default SIM for texts.
+  final bool isDefault;
   final String? label;
   final String? carrier; // no phone number is inferred
   /// The SIM's country ("NG"), when the phone says.
@@ -55,15 +60,40 @@ String simShortName(SimSubscription s) =>
 String? sentFromSim(int? subId, List<SimSubscription> sims) =>
     subId == null || sims.length < 2 ? null : sims.where((s) => s.id == subId).map(simShortName).firstOrNull;
 
-/// The SIMs texts go from, in turn, for a SIM choice: "all" (every SIM, when
-/// there are two or more), a slot ("2", counted from 1), or null. `[null]`
-/// means the phone's default SIM: also used when the chosen SIM isn't in the
-/// phone now, so the texts still go.
-List<int?> simsFor(String? choice, List<SimSubscription> subs) {
-  if (choice == 'all') return subs.length > 1 ? [for (final s in subs) s.id] : [null];
+/// "SIM 1 · MTN NG" → 1; null when the name doesn't say.
+int? slotOf(String? simName) => int.tryParse(RegExp(r'^SIM (\d+)').firstMatch(simName ?? '')?.group(1) ?? '');
+
+/// The SIMs texts go from, in turn. Only SIMs that are on in Send settings
+/// ([cfg]) are ever given, whoever asks: the app, the web or the server.
+///
+/// - [picked]: the SIM you chose when sending (its subscription id).
+/// - [choice]: the campaign's own, from the web: "all" or a slot ("2"). One
+///   that is off or not in the phone leaves it to Send settings.
+/// - Otherwise Send settings: every SIM that is on, in turn; or, when set to
+///   ask, the phone's default SIM if it is on.
+///
+/// `[null]`: whichever SIM the phone uses (it doesn't list them, or doesn't
+/// say which is the default, and none is off). Empty: no SIM may send now.
+List<SimSubscription?> simsFor(String? choice, List<SimSubscription> subs, SendSettings cfg, {int? picked}) {
+  if (subs.isEmpty) return cfg.someSimsOff || picked != null ? const [] : const [null];
+  final on = [
+    for (final s in [...subs]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex)))
+      if (cfg.isOn(s.slot)) s
+  ];
+  if (on.isEmpty) return const [];
+  if (picked != null) {
+    if (subs.every((s) => s.id != picked)) return const []; // taken out: wait, don't switch
+    final sim = on.where((s) => s.id == picked).firstOrNull;
+    if (sim != null) return [sim];
+  }
+  if (choice == 'all') return on;
   final slot = int.tryParse(choice ?? '');
-  final sub = slot == null ? null : subs.where((s) => s.slotIndex == slot - 1).firstOrNull;
-  return [sub?.id];
+  final named = on.where((s) => s.slot == slot).firstOrNull;
+  if (named != null) return [named];
+  if (cfg.useAllSims || on.length == 1) return on;
+  final usual = on.where((s) => s.isDefault).firstOrNull;
+  if (usual != null) return [usual];
+  return cfg.someSimsOff || subs.any((s) => s.isDefault) ? [on.first] : const [null];
 }
 
 class SmsSendRequest {

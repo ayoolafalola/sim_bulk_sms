@@ -5,6 +5,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../app/sending_providers.dart';
 import '../account/account_controller.dart';
+import '../../platform/sms/sms_capability_service.dart';
+import '../sms_sending/sim_health.dart';
 import 'relay_runner.dart';
 
 final relayRunnerProvider = Provider((ref) => RelayRunner(
@@ -52,12 +54,14 @@ class RelayController {
     }
   }
 
-  /// So the web can offer this phone's SIMs (only where the app can choose one).
+  /// So the web can offer the SIMs that may send, and no others.
   Future<void> _reportSims(RelayRunner runner) async {
     try {
       final sms = _ref.read(smsServiceProvider);
-      if (!(await sms.getCapabilities()).canSelectSim) return;
-      await runner.reportSims(await sms.getAvailableSubscriptions());
+      if ((await sms.getCapabilities()).platform != SmsPlatform.android) return;
+      final settings = _ref.read(settingsRepositoryProvider);
+      await runner.reportSims(await sms.getAvailableSubscriptions(),
+          cfg: await settings.load(), health: SimHealth.read(await settings.simHealth()));
     } catch (_) {/* tried again on the next run */}
   }
 

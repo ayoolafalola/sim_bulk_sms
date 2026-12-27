@@ -13,6 +13,17 @@ class TemplateRenderer {
   static Set<String> variablesIn(String template) =>
       _token.allMatches(template).map((m) => m.group(1)!).toSet();
 
+  /// [template] as one text for everyone: placeholders go, with the space or
+  /// comma they leave behind ("Hi {first_name}, see you" → "Hi, see you").
+  /// [keep] are the ones that say the same for everyone, like an invite link.
+  static String withoutPersonal(String template, {Set<String> keep = const {}}) => template
+      .replaceAllMapped(RegExp(r'[ \t]*\{([a-z_][a-z0-9_]*)\}'), (m) => keep.contains(m.group(1)) ? m.group(0)! : '')
+      .replaceAll(RegExp(r'[ \t]+(?=[,.!?;:])'), '')
+      .split('\n')
+      .map((line) => line.replaceFirst(RegExp(r'^[ \t]*[,;:!.?]+[ \t]*'), '').trim())
+      .join('\n')
+      .trim();
+
   /// [values] holds per-recipient/custom values; [fallbacks] holds explicit
   /// user-chosen defaults. A blank value counts as missing.
   static TemplateRenderResult render(

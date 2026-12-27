@@ -8,6 +8,7 @@ import '../../app/sending_providers.dart';
 import '../../data/repositories/attempt_repository.dart';
 import '../../domain/models/campaign.dart';
 import '../../domain/models/pro.dart';
+import '../../core/templates/template_renderer.dart';
 import '../../platform/contacts_plus/contacts_number_service.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/email/email_sender.dart';
@@ -26,6 +27,8 @@ import '../common/ui.dart';
 import 'campaign_labels.dart';
 import '../common/page_layout.dart';
 import '../pro/pro_screen.dart';
+import '../sms_sending/send_orchestrator.dart';
+import '../sms_sending/sim_health.dart';
 
 /// Review, send and follow one campaign. Every figure comes from persisted
 /// recipient rows; nothing is shown as sent unless the platform reported it.
@@ -221,8 +224,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       if (!await _sendEmailsHere(emails) || pending.isEmpty) return;
     }
     if (caps.platform == SmsPlatform.ios && caps.usesComposerHandoff) {
-      if (pending.length > 1 && await orch.canBatch(_id)) {
-        final mode = await _chooseBatch();
+      if (pending.length > 1) {
+        final mode = await _chooseBatch(c, await orch.textMatch(_id), pending);
         if (mode == 'all') {
           await _composerBatchNext();
           return;
@@ -258,31 +261,34 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
           : await ref.read(settingsRepositoryProvider).signature();
       final est = estimateCampaign([for (final r in pending) withSignature(r.renderedMessage, signature)]);
       int? subscriptionId;
-      var sims = 1;
       String? simLabel;
-      if (caps.canSelectSim) {
-        final subs = await ref.read(smsServiceProvider).getAvailableSubscriptions();
-        // Chosen on the web, or in Send settings: one SIM, or every SIM in turn.
-        final choice = c.simChoice ?? (await ref.read(settingsRepositoryProvider).load()).simChoice;
-        final chosen = simsFor(choice, subs);
-        if (!mounted) return;
-        if (subs.length > 1 && chosen.length > 1) {
-          sims = chosen.length; // no choice to make
-        } else if (subs.length > 1 && chosen.single != null) {
-          subscriptionId = chosen.single;
-        } else if (subs.length > 1) {
-          subscriptionId = await _pickSim(subs);
-          if (subscriptionId == null) return;
-        } else if (subs.length == 1) {
-          subscriptionId = subs.single.id;
-        }
-        if (subs.length > 1) simLabel = subs.where((s) => s.id == subscriptionId).map(simName).firstOrNull;
+      final settings = await ref.read(settingsRepositoryProvider).load();
+      final subs = await ref.read(smsServiceProvider).getAvailableSubscriptions();
+      final on = subs.where((x) => settings.isOn(x.slot)).toList();
+      // Chosen on the web, or in Send settings: one SIM, or every SIM that is on, in turn.
+      var sims = simsFor(c.simChoice, subs, settings);
+      if (sims.isEmpty) {
+        _snack('No SIM that may send is in the phone. Turn one on in Settings › Send settings.');
+        return;
       }
-      final timing = await _timingText(pending.length, sims: sims);
+      final chosenOnWeb = c.simChoice == 'all' || on.any((x) => '${x.slot}' == c.simChoice);
+      if (on.length > 1 && !settings.useAllSims && !chosenOnWeb) {
+        if (!mounted) return;
+        subscriptionId = await _pickSim(on);
+        if (subscriptionId == null) return;
+        sims = [on.firstWhere((x) => x.id == subscriptionId)];
+      }
+      if (subs.length > 1 && sims.length == 1 && sims.single != null) simLabel = simName(sims.single!);
+      // A SIM paused for refusing texts is tried again now, since you asked.
+      if (c.pausedReason == 'sim_refusing') {
+        await SimHealth(settings: ref.read(settingsRepositoryProvider), attempts: ref.read(attemptRepositoryProvider))
+            .tryNow();
+      }
+      final timing = await _timingText(pending.length, slots: [for (final x in sims) x?.slot]);
       if (!mounted) return;
       if (!await _confirm(
           c.status == CampaignStatus.paused ? 'Resume sending?' : 'Send now?',
-          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through ${sims > 1 ? 'your $sims SIMs in turn' : simLabel ?? 'your SIM'}'
+          'Send ${pending.length} messages (about ${est.totalSegments} SMS segments) through ${sims.length > 1 ? 'your ${sims.length} SIMs in turn' : simLabel ?? 'your SIM'}'
               '${emails > 0 ? ' and $emails ${emails == 1 ? 'email' : 'emails'}' : ''}. '
               '$timing\n\nYour carrier charges apply. You can pause at any time.',
           'Send')) {
@@ -309,8 +315,8 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
     }
     if (caps.platform == SmsPlatform.android && caps.usesComposerHandoff) {
       // Everyone gets the same text: offer to put up to 20 numbers in one message.
-      if (pending.length > 1 && await orch.canBatch(_id)) {
-        final mode = await _chooseBatch();
+      if (pending.length > 1) {
+        final mode = await _chooseBatch(c, await orch.textMatch(_id), pending);
         if (mode == 'all') await _manualBatchNext();
         if (mode == 'one') await _manualNext();
         return;
@@ -332,22 +338,69 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   /// How many numbers go in one Messages-app message when sending to all at once.
   static const batchSize = 20;
 
-  /// "20 at once" or "one at a time" (null = cancel), when everyone gets the same text.
-  Future<String?> _chooseBatch() => showDialog<String>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Send through Messages'),
-          content: const Text('Everyone gets the same text, so you can send it to up to $batchSize people at once, '
-              'or one person at a time.\n\n'
-              'At once: Messages may send it as a group message. Everyone can then see each other\'s numbers and '
-              'replies, and it may cost more (MMS). That depends on your Messages settings.'),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-            TextButton(onPressed: () => Navigator.pop(ctx, 'one'), child: const Text('One at a time')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, 'all'), child: const Text('$batchSize at once')),
-          ],
+  static const _groupWarning =
+      'At once: Messages may send it as a group message. Everyone can then see each other\'s numbers and '
+      'replies, and it may cost more (MMS). That depends on your Messages settings.';
+
+  /// "all" (up to [batchSize] at once), "one" (one at a time) or null (cancel).
+  /// Where each person's text is different, says so, and offers to send
+  /// everyone the same text instead.
+  Future<String?> _chooseBatch(Campaign c, TextMatch match, List<CampaignRecipient> pending) async {
+    // Going on one at a time was chosen when this campaign started.
+    if (match != TextMatch.all && _oneAtATime) return 'one';
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Send through Messages'),
+        content: SingleChildScrollView(
+          child: Text(switch (match) {
+            TextMatch.all => 'Everyone gets the same text, so you can send it to up to $batchSize people at once, '
+                'or one person at a time.\n\n$_groupWarning',
+            TextMatch.some => 'Some people get the same text and others a different one. Those with the same text can '
+                'go together, up to $batchSize at once.\n\n$_groupWarning',
+            TextMatch.none => 'Each person\'s text is different (a name, for example), so they go one at a time: you tap '
+                'Send for each of the ${pending.length}.\n\nTo send to up to $batchSize people at once, give everyone '
+                'the same text, without names.\n\n$_groupWarning',
+          }),
         ),
-      );
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, 'one'), child: const Text('One at a time')),
+          if (match == TextMatch.some)
+            TextButton(onPressed: () => Navigator.pop(ctx, 'same'), child: const Text('Without names, $batchSize at once')),
+          switch (match) {
+            TextMatch.all =>
+              FilledButton(onPressed: () => Navigator.pop(ctx, 'all'), child: const Text('$batchSize at once')),
+            TextMatch.some =>
+              FilledButton(onPressed: () => Navigator.pop(ctx, 'all'), child: const Text('Same texts together')),
+            TextMatch.none => FilledButton(
+                onPressed: () => Navigator.pop(ctx, 'same'), child: const Text('Without names, $batchSize at once')),
+          },
+        ],
+      ),
+    );
+    if (mode == 'one') _oneAtATime = true;
+    if (mode != 'same' || !mounted) return mode;
+    final text = await _textForEveryone(c, pending);
+    if (text == null) return null;
+    await ref.read(campaignRepositoryProvider).setTextForWaiting(_id, text);
+    return 'all';
+  }
+
+  bool _oneAtATime = false;
+
+  /// The one text everyone gets, to check and change before it goes.
+  Future<String?> _textForEveryone(Campaign c, List<CampaignRecipient> pending) async {
+    // Shared placeholders ({invite_link}…) are filled in, as for the texts themselves.
+    final shared = {...?await ref.read(composerProvider).sharedValues?.call()};
+    final draft = TemplateRenderer.withoutPersonal(c.messageTemplate, keep: shared.keys.toSet())
+        .replaceAllMapped(RegExp(r'\{([a-z_][a-z0-9_]*)\}'), (m) => shared[m.group(1)] ?? '');
+    if (!mounted) return null;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => _SameTextDialog(draft: draft.trim(), people: pending.length),
+    );
+  }
 
   /// iPhone / iPad, all at once: one composer with up to [batchSize] recipients. The composer itself
   /// reports whether Send was tapped, so there's nothing to ask afterwards.
@@ -479,14 +532,18 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
   }
 
   /// "Takes about 23 min. With your hourly limit it finishes around 16:40."
-  Future<String> _timingText(int messages, {int sims = 1}) async {
-    final cfg = (await ref.read(settingsRepositoryProvider).load()).forSims(sims);
+  Future<String> _timingText(int messages, {List<int?> slots = const [null]}) async {
+    final cfg = (await ref.read(settingsRepositoryProvider).load()).together(slots);
     final now = DateTime.now();
-    final sent = await ref.read(attemptRepositoryProvider).sendTimesSince(now.subtract(const Duration(hours: 24)));
+    final sent = await ref
+        .read(attemptRepositoryProvider)
+        .sendTimesSince(now.subtract(const Duration(hours: 24)), slot: slots.length == 1 ? slots.single : null);
     final hit = checkLimits(sent: sent, now: now, settings: cfg);
     final finish = estimateFinish(messages: messages, settings: cfg, sent: sent, now: now);
     final plain = cfg.delay * (messages > 0 ? messages - 1 : 0);
-    final parts = <String>['Takes about ${formatDuration(plain)} at ${cfg.delaySeconds} s between messages.'];
+    final parts = <String>[slots.length > 1
+          ? 'Takes about ${formatDuration(plain)} with the SIMs taking turns.'
+          : 'Takes about ${formatDuration(plain)} at ${cfg.delay.inSeconds} s between messages.'];
     if (hit != null) {
       parts.add('The ${limitLabel(hit.kind).toLowerCase()} is reached right now, so sending starts '
           'automatically at ${formatWhen(hit.resumeAt, now: now)}.');
@@ -779,6 +836,50 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
       ]),
     );
   }
+}
+
+/// The text everyone gets when a campaign with names goes to many at once.
+class _SameTextDialog extends StatefulWidget {
+  const _SameTextDialog({required this.draft, required this.people});
+  final String draft;
+  final int people;
+
+  @override
+  State<_SameTextDialog> createState() => _SameTextDialogState();
+}
+
+class _SameTextDialogState extends State<_SameTextDialog> {
+  late final _text = TextEditingController(text: widget.draft);
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('The same text for everyone'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('All ${widget.people} people still waiting get this. Change it if it reads oddly without the name.'),
+            const SizedBox(height: 12),
+            TextField(
+              controller: _text,
+              minLines: 3,
+              maxLines: 8,
+              decoration: const InputDecoration(labelText: 'Message', border: OutlineInputBorder()),
+              onChanged: (_) => setState(() {}),
+            ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(
+              onPressed: _text.text.trim().isEmpty ? null : () => Navigator.pop(context, _text.text.trim()),
+              child: const Text('Use this text')),
+        ],
+      );
 }
 
 /// Texts per SIM, to track how each SIM is sending: how many went from it,

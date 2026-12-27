@@ -56,6 +56,7 @@ class AndroidSmsService implements SmsCapabilityService {
       final m = Map<String, dynamic>.from(e as Map);
       return SimSubscription(id: m['id'] as int, slotIndex: m['slot'] as int,
           label: m['label'] as String?, carrier: m['carrier'] as String?,
+          isDefault: m['isDefault'] == true,
           countryIso: switch (m['country']) { final String c when c.length == 2 => c.toUpperCase(), _ => null });
     }).toList();
   }

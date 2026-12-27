@@ -207,6 +207,12 @@ class CampaignRepository {
   Future<void> setSimChoice(int campaignId, String? choice) =>
       _db.update('campaigns', {'sim_choice': choice, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
 
+  /// Gives everyone still waiting for a text the same one (sending to many at
+  /// once). Those who already got theirs keep it.
+  Future<void> setTextForWaiting(int campaignId, String text) => _db.update(
+      'campaign_recipients', {'rendered_message': text, 'updated_at': _now()},
+      where: "campaign_id = ? AND status = 'pending' AND channel <> 'email'", whereArgs: [campaignId]);
+
   Future<bool> signatureOff(int campaignId) async =>
       (Sqflite.firstIntValue(await _db.rawQuery('SELECT signature_off FROM campaigns WHERE id = ?', [campaignId])) ?? 0) == 1;
 
@@ -219,11 +225,18 @@ class CampaignRepository {
       {'status': 'paused', 'paused_reason': 'user', 'resume_at': null, 'updated_at': _now()},
       where: "id = ? AND status = 'running'", whereArgs: [id]);
 
-  /// Pauses a running campaign at a send limit; it resumes by itself at [resumeAt].
+  static const pauseReasons = {
+    LimitKind.hourly: 'hourly_limit',
+    LimitKind.daily: 'daily_limit',
+    LimitKind.simRefusing: 'sim_refusing',
+    LimitKind.noSim: 'no_sim',
+  };
+
+  /// Pauses a running campaign at a send limit (or while no SIM can send); it resumes by itself at [resumeAt].
   Future<void> pauseForLimit(int id, LimitKind kind, DateTime resumeAt, {bool email = false}) =>
       _db.update('campaigns', {
         'status': 'paused',
-        'paused_reason': '${email ? 'email_' : ''}${kind == LimitKind.hourly ? 'hourly_limit' : 'daily_limit'}',
+        'paused_reason': '${email ? 'email_' : ''}${pauseReasons[kind]}',
         'resume_at': _utcMs(resumeAt),
         'updated_at': _now(),
       }, where: "id = ? AND status = 'running'", whereArgs: [id]);

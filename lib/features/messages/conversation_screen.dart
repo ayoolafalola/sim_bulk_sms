@@ -154,7 +154,10 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
       number = cfg.numberId;
     } else if (cfg.simSlot != null) {
       try {
-        sub = simsFor('${cfg.simSlot}', await ref.read(smsServiceProvider).getAvailableSubscriptions()).single;
+        sub = (await ref.read(smsServiceProvider).getAvailableSubscriptions())
+            .where((s) => s.slot == cfg.simSlot)
+            .firstOrNull
+            ?.id;
       } catch (_) {/* no SIM list: the phone's default */}
     }
     if (mounted) {

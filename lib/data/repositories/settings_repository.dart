@@ -14,14 +14,19 @@ class SettingsRepository {
     final rows = await _db.query('app_settings');
     final m = {for (final r in rows) r['key'] as String: r['value'] as String};
     int i(String k, int d) => int.tryParse(m[k] ?? '') ?? d;
+    final sims = SendSettings.readSimRules(m['sim_rules'], legacySlot: int.tryParse(m['sim_slot'] ?? ''));
     return SendSettings(
       delaySeconds:
           i('delay_seconds', SendSettings.defaultDelaySeconds).clamp(SendSettings.minDelay, SendSettings.maxDelay),
       hourlyLimit: i('hourly_limit', SendSettings.defaultHourlyLimit).clamp(0, 100000),
       dailyLimit: i('daily_limit', SendSettings.defaultDailyLimit).clamp(0, 100000),
+      phoneDelaySeconds: i('phone_delay_seconds', 0).clamp(0, SendSettings.maxDelay),
+      phoneHourlyLimit: i('phone_hourly_limit', 0).clamp(0, 100000),
+      phoneDailyLimit: i('phone_daily_limit', 0).clamp(0, 100000),
       defaultRegion: m['default_region'] ?? SendSettings.defaultRegionCode,
       useAllSims: m['use_all_sims'] == '1',
-      simSlot: int.tryParse(m['sim_slot'] ?? ''),
+      simRules: sims.rules,
+      otherSimsOn: sims.others,
       numberId: (m['from_number_id'] ?? '').isEmpty ? null : m['from_number_id'],
     );
   }
@@ -32,7 +37,11 @@ class SettingsRepository {
           'delay_seconds': '${s.delaySeconds}',
           'hourly_limit': '${s.hourlyLimit}',
           'daily_limit': '${s.dailyLimit}',
+          'phone_delay_seconds': '${s.phoneDelaySeconds}',
+          'phone_hourly_limit': '${s.phoneHourlyLimit}',
+          'phone_daily_limit': '${s.phoneDailyLimit}',
           'default_region': s.defaultRegion,
+          'sim_rules': s.simRulesJson(),
           'use_all_sims': s.useAllSims ? '1' : '0',
           'sim_slot': '${s.simSlot ?? ''}',
           'from_number_id': s.numberId ?? '',
@@ -41,6 +50,10 @@ class SettingsRepository {
         }
         await b.commit(noResult: true);
       });
+
+  /// How each SIM is doing (see `SimHealth`), as saved by the sender.
+  Future<String?> simHealth() => _get('sim_health');
+  Future<void> setSimHealth(String json) => _set('sim_health', json);
 
   /// Simple yes/no flags, e.g. 'onboarding_done'.
   Future<bool> flag(String key) async =>

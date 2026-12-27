@@ -14,6 +14,7 @@ import '../../platform/email/email_sender.dart';
 import '../../domain/services/send_limits.dart';
 import '../../domain/models/statuses.dart';
 import '../../platform/sms/sms_capability_service.dart';
+import 'sim_health.dart';
 
 /// One message handed to the Messages app, waiting for "Did you send it?".
 class ManualSend {
@@ -30,6 +31,8 @@ class ManualSend {
   /// 1-based position in the campaign, for "12 of 40".
   final int position, total;
 }
+
+enum TextMatch { all, some, none }
 
 /// A batch of recipients who get the same text, handed to the Messages app in one go.
 class ManualBatch {
@@ -104,11 +107,14 @@ class SendOrchestrator {
     this.chats,
     this.chatFirstEnabled,
     this.numbers,
+    this.onSimChange,
+    DateTime Function()? clock,
     this.interval = const Duration(milliseconds: 1500),
     this.numberInterval = const Duration(milliseconds: 2100),
     this.emailInterval = const Duration(milliseconds: 500),
     Future<void> Function(Duration)? sleep,
-  }) : _sleep = sleep ?? ((d) => Future<void>.delayed(d));
+  })  : _sleep = sleep ?? ((d) => Future<void>.delayed(d)),
+        _clock = clock ?? DateTime.now;
 
   final SmsCapabilityService sms;
   final AttemptRepository attempts;
@@ -134,6 +140,13 @@ class SendOrchestrator {
   /// Texts from the member's Contacts++ number, when a campaign or Send
   /// settings chose it ("number:<id>"). Null: SIMs only.
   final NumberSender? numbers;
+
+  /// Told when a SIM starts refusing texts, is paused, or works again.
+  final Future<void> Function(SimChange change, SimState state)? onSimChange;
+  final DateTime Function() _clock;
+  late final SimHealth? _health = settings == null
+      ? null
+      : SimHealth(settings: settings!, attempts: attempts, clock: _clock, onChange: onSimChange);
 
   StreamSubscription<SmsEvent>? _sub;
   Future<void> _chain = Future<void>.value();
@@ -161,7 +174,10 @@ class SendOrchestrator {
     };
     if (next == null) return;
     final cid = await attempts.applyResult(e.attemptId, next, errorCode: e.errorCode, errorMessage: e.errorMessage);
-    if (cid != null) await attempts.finalizeCampaign(cid);
+    if (cid == null) return;
+    // Before finishing the campaign: texts a SIM just refused may have to wait.
+    if (e.type == 'sendSucceeded' || e.type == 'sendFailed') await _health?.onResult(e.attemptId);
+    await attempts.finalizeCampaign(cid);
   }
 
   void pause() => _stop = true;
@@ -194,11 +210,7 @@ class SendOrchestrator {
     await sendChatsFirst(campaignId);
     final pending = await campaigns.pendingByChannel(campaignId);
     final doSms = !emailsOnly && pending.sms > 0;
-    var cfg = await settings?.load();
-    // The SIMs texts go from, in turn: the one asked for; else the one chosen
-    // on the web or in Send settings (one SIM, or every SIM); else the
-    // phone's default.
-    var sims = <int?>[subscriptionId ?? campaign.subscriptionId];
+    final cfg = await settings?.load();
     // From the Contacts++ number: the server sends, on any phone, no SIM.
     final numberId = subscriptionId == null && campaign.subscriptionId == null
         ? numberIdOf(campaign.simChoice ?? cfg?.simChoice)
@@ -208,10 +220,6 @@ class SendOrchestrator {
       final caps = await sms.getCapabilities();
       if (caps.platform != SmsPlatform.android) throw StateError('Texts can\'t be sent automatically on this phone.');
       if (!caps.canSendDirectly) throw SendBlockedException(caps.blocker, caps.messageForUser);
-      final choice = campaign.simChoice ?? cfg?.simChoice;
-      if (sims.single == null && choice != null && caps.canSelectSim) {
-        sims = simsFor(choice, await sms.getAvailableSubscriptions());
-      }
     }
     EmailSender? mailer;
     if (pending.email > 0) {
@@ -221,7 +229,6 @@ class SendOrchestrator {
     }
     if (!doSms && pending.email == 0) return null;
 
-    cfg = cfg?.forSims(sims.length);
     final emailCfg = await settings?.loadEmail() ?? const EmailSettings();
     final signature = await _signature(campaignId);
     final pro = await settings?.loadPro() ?? const ProStatus();
@@ -232,7 +239,7 @@ class SendOrchestrator {
     try {
       await attempts.markRunning(campaignId);
       var stoppedElsewhere = false;
-      var turn = 0;
+      final turns = _SimTurns(this, campaign, subscriptionId ?? campaign.subscriptionId);
       while (!_stop) {
         // Pause/cancel may come from another engine (the app screen while the
         // background service sends): the database status is the signal.
@@ -244,11 +251,24 @@ class SendOrchestrator {
         final r = await attempts.nextPending(campaignId, channel: doSms ? null : MessageChannel.email);
         if (r == null) break;
         // The SIM limits protect the SIM: the server limits the number's texts.
-        hit = r.isEmail
-            ? await _emailLimitHit(emailCfg, pro)
-            : viaNumber
-                ? null
-                : await _limitHit(cfg);
+        _SimTurn? turn;
+        if (r.isEmail) {
+          hit = await _emailLimitHit(emailCfg, pro);
+        } else if (!viaNumber) {
+          turn = await turns.next();
+          hit = turn.hit;
+        }
+        if (hit != null && !r.isEmail && await _isUrgent(campaignId, campaign.name)) {
+          // A sign-in code is no use later: whoever sent it tries another way now.
+          await attempts.failPending(campaignId, 'cannot_send_now', 'No SIM could send it right away');
+          hit = null;
+          continue;
+        }
+        if (turn != null && turn.wait > Duration.zero) {
+          turns.waited(turn.wait);
+          await _sleep(turn.wait);
+          continue; // paused, cancelled or changed meanwhile: look again
+        }
         if (hit != null) {
           await campaigns.pauseForLimit(campaignId, hit.kind, hit.resumeAt, email: hit.email);
           stoppedElsewhere = true; // status set: don't overwrite it below
@@ -276,26 +296,35 @@ class SendOrchestrator {
           if (!_stop) await _sleep(numberInterval);
           continue;
         }
-        final sim = sims[turn++ % sims.length];
+        final sim = turn!.sim;
+        // Named before it goes, so its result is counted for the right SIM.
+        if (sim != null) await attempts.setSim(attemptId, simName(sim));
+        if (turn.trying) await _health?.trying(sim?.slot, attemptId);
         final res = await sms.sendMessage(SmsSendRequest(
-            campaignRecipientId: r.id, attemptId: attemptId, phoneE164: r.phone, body: body, subscriptionId: sim));
+            campaignRecipientId: r.id, attemptId: attemptId, phoneE164: r.phone, body: body, subscriptionId: sim?.id));
+        turns.sent(sim);
         if (res.storedMessageId != null) await attempts.linkStoredMessage(attemptId, res.storedMessageId!);
         if (res.sim != null) await attempts.setSim(attemptId, res.sim!);
         if (res.status == RecipientStatus.failed) {
           await attempts.applyResult(attemptId, RecipientStatus.failed,
               errorCode: res.errorCode, errorMessage: res.errorMessage);
           // Taking turns across SIMs: one that went away leaves the turn and the
-          // rest carry on (Send settings › All SIMs is the permission). Otherwise
-          // never silently switch SIM or push on without permission.
-          if (res.errorCode == 'subscription_unavailable' && sims.length > 1) {
-            sims.remove(sim);
-            cfg = (await settings?.load())?.forSims(sims.length);
+          // rest carry on (being on in Send settings is the permission).
+          // Otherwise never silently switch SIM or push on without permission.
+          if (res.errorCode == 'subscription_unavailable' && turns.canDrop(sim)) {
+            turns.drop(sim);
           } else if (res.errorCode == 'subscription_unavailable' || res.errorCode == 'permission_denied') {
             halted = true;
             break;
           }
+        } else if (turn.trying) {
+          await _awaitTry(sim?.slot, attemptId);
         }
-        if (!_stop) await _sleep(cfg?.delay ?? interval);
+        if (!_stop) {
+          final pause = await turns.pauseAfterSend();
+          turns.waited(pause);
+          await _sleep(pause);
+        }
       }
       if (stoppedElsewhere) {
         // Paused or cancelled by the user, or waiting on a limit: leave that status.
@@ -317,7 +346,7 @@ class SendOrchestrator {
   /// Returns false when sending should stop: out of credit, today's limit,
   /// signed out, or no answer (it may have gone; never sent twice).
   Future<bool> _sendFromNumber(String numberId, CampaignRecipient r, int attemptId, String body) async {
-    await attempts.setSim(attemptId, 'Contacts++ number');
+    await attempts.setSim(attemptId, AttemptRepository.contactsNumberSim);
     final res = await numbers!.send(numberId, r.phone, body);
     switch (res.outcome) {
       case NumberSendOutcome.sent:
@@ -379,12 +408,18 @@ class SendOrchestrator {
     return h == null ? null : LimitHit(h.kind, h.resumeAt, email: true);
   }
 
-  /// The limit reached right now, if any.
-  Future<LimitHit?> _limitHit(SendSettings? cfg) async {
-    if (cfg == null || (cfg.hourlyLimit <= 0 && cfg.dailyLimit <= 0)) return null;
-    final now = DateTime.now();
-    return checkLimits(
-        sent: await attempts.sendTimesSince(now.subtract(const Duration(hours: 24))), now: now, settings: cfg);
+  /// Contacts++'s own sign-in codes (its texts go without the signature).
+  Future<bool> _isUrgent(int campaignId, String name) async =>
+      AttemptRepository.urgentCampaigns.contains(name) && await campaigns.signatureOff(campaignId);
+
+  /// After trying a paused SIM with one text: its result decides whether the
+  /// rest follow. No answer in a minute: they wait for the next try.
+  Future<void> _awaitTry(int? slot, int attemptId) async {
+    for (var i = 0; i < 30 && !_stop; i++) {
+      await flushEvents();
+      if ((await _health?.of(slot))?.trying != attemptId) return;
+      await _sleep(const Duration(seconds: 2));
+    }
   }
 
   /// Sends the campaign's pending texts to Contacts++ members who accept chats
@@ -519,14 +554,19 @@ class SendOrchestrator {
         total: texts.length);
   }
 
-  /// Whether the pending texts are all the same (no per-person placeholders), so they can
-  /// go to several people in one message.
-  Future<bool> canBatch(int campaignId) async {
-    final texts = (await campaigns.recipients(campaignId))
-        .where((r) => !r.isEmail && r.status == RecipientStatus.pending)
-        .map((r) => r.renderedMessage)
-        .toSet();
-    return texts.length == 1;
+  /// How the waiting texts can go: all the same (20 people at once), some the
+  /// same (those together), or each different (one at a time).
+  Future<TextMatch> textMatch(int campaignId) async {
+    final texts = [
+      for (final r in await campaigns.recipients(campaignId))
+        if (!r.isEmail && r.status == RecipientStatus.pending) r.renderedMessage
+    ];
+    final different = texts.toSet().length;
+    return different <= 1
+        ? TextMatch.all
+        : different < texts.length
+            ? TextMatch.some
+            : TextMatch.none;
   }
 
   /// Messages-app fallback, all at once: prepares up to [size] pending recipients that get
@@ -585,4 +625,119 @@ class SendOrchestrator {
         errorCode: errorCode ?? (sent ? 'user_confirmed' : null));
     if (cid != null) await attempts.finalizeCampaign(cid);
   }
+}
+
+/// Whose turn it is: the SIM the next text goes from, or why it waits.
+class _SimTurn {
+  const _SimTurn({this.sim, this.trying = false, this.wait = Duration.zero, this.hit});
+  final SimSubscription? sim;
+
+  /// The SIM is paused, and this one text shows whether it works again.
+  final bool trying;
+
+  /// How long until this SIM's (or the phone's) delay is over.
+  final Duration wait;
+  final LimitHit? hit;
+}
+
+/// Shares a campaign's texts between the SIMs that may send them, each with
+/// its own delay and limits, within the whole phone's. Read again before each
+/// text: a SIM turned off or a limit changed counts from the next one.
+class _SimTurns {
+  _SimTurns(this._o, this._campaign, this._picked);
+  final SendOrchestrator _o;
+  final Campaign _campaign;
+  final int? _picked;
+
+  /// Time as the delays see it: it moves on with each wait.
+  late DateTime _now = _o._clock();
+  final _free = <int, DateTime>{};
+  DateTime? _phoneFree;
+  final _gone = <int>{};
+  List<SimSubscription?> _sims = const [];
+  SendSettings? _cfg;
+
+  static int _key(SimSubscription? s) => s?.slot ?? 0;
+
+  Future<List<SimSubscription?>> _load() async {
+    final cfg = _cfg = await _o.settings?.load();
+    final subs = await _o.sms.getAvailableSubscriptions();
+    if (cfg == null) {
+      return _sims = [subs.where((s) => s.id == _picked).firstOrNull];
+    }
+    return _sims = [
+      for (final s in simsFor(_campaign.simChoice, subs, cfg, picked: _picked))
+        if (!_gone.contains(_key(s))) s
+    ];
+  }
+
+  Future<_SimTurn> next() async {
+    final sims = await _load();
+    final cfg = _cfg;
+    final real = _o._clock();
+    if (sims.isEmpty) return _SimTurn(hit: LimitHit(LimitKind.noSim, real.add(const Duration(hours: 1))));
+    if (cfg == null) return _SimTurn(sim: sims.first);
+    final since = real.subtract(const Duration(hours: 24));
+    if (checkLimits(sent: await _o.attempts.sendTimesSince(since), now: real, settings: cfg.phoneOnly) case final h?) {
+      return _SimTurn(hit: h);
+    }
+    final states = await _o._health!.load();
+    LimitHit? soonest;
+    _SimTurn? best;
+    DateTime? bestAt;
+    void waitFor(LimitHit h) {
+      if (soonest == null || h.resumeAt.isBefore(soonest!.resumeAt)) soonest = h;
+    }
+
+    for (final (i, sim) in sims.indexed) {
+      final state = states[_key(sim)] ?? const SimState();
+      if (state.paused && state.retryAt!.isAfter(real)) {
+        waitFor(LimitHit(LimitKind.simRefusing, state.retryAt!));
+        continue;
+      }
+      final own = cfg.forSlot(sim?.slot);
+      final hit =
+          checkLimits(sent: await _o.attempts.sendTimesSince(since, slot: sim?.slot), now: real, settings: own);
+      if (hit != null) {
+        waitFor(hit);
+        continue;
+      }
+      // Spread the first round, so the SIMs don't all send at the same moment.
+      final free = _free.putIfAbsent(_key(sim), () => _now.add(own.delay * i ~/ sims.length));
+      if (bestAt == null || free.isBefore(bestAt)) {
+        bestAt = free;
+        best = _SimTurn(sim: sim, trying: state.paused);
+      }
+    }
+    if (best == null) return _SimTurn(hit: soonest);
+    final at = _phoneFree != null && _phoneFree!.isAfter(bestAt!) ? _phoneFree! : bestAt!;
+    final wait = at.difference(_now);
+    return wait > Duration.zero ? _SimTurn(sim: best.sim, wait: wait) : best;
+  }
+
+  void waited(Duration d) => _now = _now.add(d);
+
+  void sent(SimSubscription? sim) {
+    final cfg = _cfg;
+    if (cfg == null) return;
+    _free[_key(sim)] = _now.add(cfg.forSlot(sim?.slot).delay);
+    _phoneFree = _now.add(Duration(seconds: cfg.phoneDelaySeconds));
+  }
+
+  /// The pause after a text, until the next SIM's turn.
+  Future<Duration> pauseAfterSend() async {
+    if (_cfg == null) return _o.interval;
+    final free = [
+      for (final s in _sims)
+        if (!_gone.contains(_key(s))) _free[_key(s)] ?? _now
+    ]..sort();
+    if (free.isEmpty) return Duration.zero;
+    final at = _phoneFree!.isAfter(free.first) ? _phoneFree! : free.first;
+    final d = at.difference(_now);
+    return d.isNegative ? Duration.zero : d;
+  }
+
+  /// Whether another SIM can carry on without [sim].
+  bool canDrop(SimSubscription? sim) => _sims.any((s) => _key(s) != _key(sim));
+  void drop(SimSubscription? sim) => _gone.add(_key(sim));
 }

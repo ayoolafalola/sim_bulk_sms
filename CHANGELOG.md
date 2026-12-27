@@ -199,3 +199,17 @@
   usual pipeline (opt-outs, limits, signature, history). Nobody is wished twice a year. Android sends in the
   background (alarm wakes for it); iPhone/iPad get a reminder and the run opens ready, emails go by themselves.
   Schema v9 (`birthday_wishes`). Without Pro, the screen works but nothing is sent.
+
+## SIM switches, limits per SIM, and a SIM that refuses texts is paused (analyze clean, 444 tests; native code not yet built)
+- **Which SIMs may send:** Send settings has a switch for each SIM. Everything automatic (campaigns, web, API, organisations, retries)
+  goes only from SIMs that are on, whatever the web or server asks for, and only those are reported to Contacts++. One chosen SIM
+  carries over as the only one on. With none of them in the phone, texts wait; they don't move to the default SIM.
+- **Limits:** each SIM has its own delay, hourly and daily limit; the whole phone has its own under Advanced (off until set).
+  Another SIM that is on carries on when one reaches its limit. Counts are per SIM, from the SIM recorded on each attempt.
+- **Refusals (`SimHealth`):** 2 in a row are said once and nothing stops. 5 in a row, to different people, pause that SIM; those texts
+  wait with the rest (at most 3 tries each). One is tried after 5 minutes, 15, then hourly; the first that goes ends the pause.
+  Try now is in Send settings. Contacts++'s own sign-in codes fail at once instead of waiting, so another route is used.
+- **Long texts:** the result waits for every part (up to 30 s). One that went in part is `partly_sent` and isn't sent again by itself.
+- **20 at once:** with names in the text, the app says why texts go one at a time and offers the same texts together, or one text
+  without names (shown first, to change) for up to 20 people at once.
+- A result that arrives as a campaign is cancelled no longer changes it back to finished.

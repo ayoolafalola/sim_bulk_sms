@@ -3,6 +3,7 @@ import '../../domain/models/schedule.dart';
 import '../../domain/models/statuses.dart';
 import '../../domain/services/send_limits.dart';
 import '../common/ui.dart';
+import '../sms_sending/sim_health.dart';
 
 /// User-facing wording. `sent` means handed to the carrier (or to Messages on
 /// iOS), never "delivered".
@@ -42,6 +43,37 @@ String scheduleOutcomeLabel(ScheduleOutcome o) => switch (o) {
 
 String limitLabel(LimitKind k, {bool email = false}) =>
     '${k == LimitKind.hourly ? 'Hourly' : 'Daily'} ${email ? 'email ' : ''}limit';
+
+/// Why sending waits and when it goes on, in a sentence or two.
+String waitText(LimitKind k, DateTime resumeAt, {bool email = false, DateTime? now}) {
+  final at = formatWhen(resumeAt, now: now);
+  return switch (k) {
+    LimitKind.simRefusing => 'The SIM keeps refusing texts, so the rest wait. One is tried again at $at.',
+    LimitKind.noSim =>
+      'No SIM that is on in Send settings is in the phone, so the texts wait. Checked again at $at.',
+    _ => '${limitLabel(k, email: email)} reached. Resumes automatically at $at.',
+  };
+}
+
+/// What to say when a SIM starts refusing texts, is paused or works again;
+/// null when there's nothing new to say.
+({String title, String text})? simChangeText(SimChange change, SimState s, {DateTime? now}) {
+  final sim = s.label ?? 'The SIM';
+  final why = s.reason == null ? '' : ' The phone says: ${s.reason}.';
+  return switch (change) {
+    SimChange.refusing => (
+        title: '$sim refused ${s.refused} texts',
+        text: 'Still sending. If it refuses ${SimHealth.pauseAfter} in a row, it is paused.$why',
+      ),
+    SimChange.paused => (
+        title: 'Sending from $sim is paused',
+        text: 'It refused ${s.refused} texts in a row.$why Check its airtime and signal. '
+            'The rest wait, and one is tried again at ${formatWhen(s.retryAt!, now: now)}.',
+      ),
+    SimChange.recovered => (title: '$sim is sending again', text: 'The texts that waited are going out now.'),
+    SimChange.stillPaused => null,
+  };
+}
 
 /// "14:32" today, otherwise "Thu 09:10".
 String formatWhen(DateTime t, {DateTime? now}) {
@@ -86,8 +118,14 @@ String? pausedReasonText(Campaign c, {DateTime? now}) {
   }
   if (c.status != CampaignStatus.paused || c.resumeAt == null) return null;
   final r = c.pausedReason ?? '';
-  final which = limitLabel(r.endsWith('hourly_limit') ? LimitKind.hourly : LimitKind.daily, email: r.startsWith('email_'));
-  return '$which reached. Resumes automatically at ${formatWhen(c.resumeAt!, now: now)}.';
+  final kind = r.endsWith('hourly_limit')
+      ? LimitKind.hourly
+      : r == 'sim_refusing'
+          ? LimitKind.simRefusing
+          : r == 'no_sim'
+              ? LimitKind.noSim
+              : LimitKind.daily;
+  return waitText(kind, c.resumeAt!, email: r.startsWith('email_'), now: now);
 }
 
 /// Tag colour for a campaign status (the label text always says it too).

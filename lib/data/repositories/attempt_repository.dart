@@ -4,6 +4,8 @@ import '../../domain/models/channels.dart';
 import '../../domain/models/statuses.dart';
 import '../../domain/services/campaign_outcome.dart';
 import '../../domain/services/recipient_state_machine.dart';
+import '../../domain/services/sim_refusal.dart';
+import '../../platform/sms/sms_capability_service.dart';
 import 'campaign_repository.dart';
 
 String _now() => DateTime.now().toUtc().toIso8601String();
@@ -194,17 +196,101 @@ class AttemptRepository {
 
   /// When this phone handed messages to the carrier since [since] (Android
   /// attempts that got past `prepared`). Used for the hourly/daily limits.
-  Future<List<DateTime>> sendTimesSince(DateTime since) async {
+  /// With [slot], only the texts from the SIM in that slot, and those the
+  /// phone didn't name a SIM for. Texts from a Contacts++ number aren't the
+  /// phone's: they don't count.
+  Future<List<DateTime>> sendTimesSince(DateTime since, {int? slot}) async {
     // Text comparison narrows the rows; the exact cut is done on parsed times
     // (stored timestamps don't all have the same sub-second precision).
-    final rows = await _db.query('send_attempts', columns: ['initiated_at'],
-        where: "platform = 'android' AND status <> 'prepared' AND initiated_at >= ?",
+    final rows = await _db.query('send_attempts', columns: ['initiated_at', 'sim'],
+        where: "platform = 'android' AND status <> 'prepared' AND initiated_at >= ? "
+            "AND (sim IS NULL OR sim <> '$contactsNumberSim')",
         whereArgs: [since.subtract(const Duration(minutes: 1)).toUtc().toIso8601String()], orderBy: 'initiated_at');
     return [
       for (final r in rows)
-        if (!DateTime.parse(r['initiated_at'] as String).isBefore(since))
-          DateTime.parse(r['initiated_at'] as String).toLocal(),
+        if (slot == null || (slotOf(r['sim'] as String?) ?? slot) == slot)
+          if (!DateTime.parse(r['initiated_at'] as String).isBefore(since))
+            DateTime.parse(r['initiated_at'] as String).toLocal(),
     ];
+  }
+
+  /// What a text from the member's Contacts++ number says instead of a SIM.
+  static const contactsNumberSim = 'Contacts++ number';
+
+  /// The SIM an attempt went from, as named then.
+  Future<({String? label, bool fromNumber})> simOf(int attemptId) async {
+    final rows = await _db.query('send_attempts', columns: ['sim', 'platform'], where: 'id = ?', whereArgs: [attemptId]);
+    final sim = rows.firstOrNull?['sim'] as String?;
+    return (label: sim, fromNumber: sim == contactsNumberSim || rows.firstOrNull?['platform'] != 'android');
+  }
+
+  /// The texts the SIM in [slot] refused since the last one it sent, newest
+  /// first, within a day. Texts still on their way, and those that failed for
+  /// another reason, don't count either way.
+  Future<List<({int attemptId, String phone, String? reason})>> refusalsInARow(int? slot, {DateTime? now}) async {
+    final since = (now ?? DateTime.now()).subtract(const Duration(hours: 24)).toUtc().toIso8601String();
+    final rows = await _db.rawQuery('''
+      SELECT a.id, a.sim, a.status, a.error_code, a.error_description, r.phone_number_snapshot AS phone
+      FROM send_attempts a JOIN campaign_recipients r ON r.id = a.campaign_recipient_id
+      WHERE a.platform = 'android' AND a.status IN ('sent', 'delivered', 'failed') AND a.initiated_at >= ?
+        AND (a.sim IS NULL OR a.sim <> '$contactsNumberSim')
+      ORDER BY a.id DESC LIMIT 200''', [since]);
+    final out = <({int attemptId, String phone, String? reason})>[];
+    for (final r in rows) {
+      if (slotOf(r['sim'] as String?) != slot) continue;
+      final code = r['error_code'] as String?;
+      if (r['status'] != 'failed' || code == 'partly_sent' || (code ?? '').startsWith('not_delivered')) break;
+      if (!simRefused(code)) continue;
+      out.add((attemptId: r['id'] as int, phone: '${r['phone']}', reason: r['error_description'] as String?));
+    }
+    return out;
+  }
+
+  /// Texts a SIM refused wait for it to work again instead of staying failed.
+  /// Left as they are: sign-in codes (no use later), texts tried 3 times
+  /// already, and those Contacts++ was told of (it decides about them).
+  /// A campaign that had finished without them waits until [until].
+  Future<void> holdRefused(List<int> attemptIds, {required DateTime until}) => _db.transaction((txn) async {
+        final campaigns = <int>{};
+        for (final id in attemptIds) {
+          final rows = await txn.rawQuery('''
+            SELECT r.id, r.campaign_id FROM send_attempts a JOIN campaign_recipients r ON r.id = a.campaign_recipient_id
+            JOIN campaigns c ON c.id = r.campaign_id
+            WHERE a.id = ? AND a.attempt_number = r.attempt_count AND r.status = 'failed' AND r.attempt_count < 3
+              AND c.status <> 'cancelled'
+              AND NOT (c.signature_off = 1 AND c.name IN (${urgentCampaigns.map((n) => "'$n'").join(', ')}))
+              AND NOT EXISTS (SELECT 1 FROM relay_links l WHERE l.campaign_recipient_id = r.id AND l.reported <> 'claimed')''',
+              [id]);
+          if (rows.isEmpty) continue;
+          await txn.update('campaign_recipients', {'status': 'pending', 'updated_at': _now()},
+              where: 'id = ?', whereArgs: [rows.first['id']]);
+          campaigns.add(rows.first['campaign_id'] as int);
+        }
+        for (final id in campaigns) {
+          await txn.rawUpdate(
+              "UPDATE campaigns SET status = 'paused', paused_reason = 'sim_refusing', resume_at = ?, updated_at = ? "
+              "WHERE id = ? AND status IN ('completed', 'partially_completed', 'failed')",
+              [DateTime.fromMillisecondsSinceEpoch(until.millisecondsSinceEpoch, isUtc: true).toIso8601String(), _now(), id]);
+        }
+      });
+
+  /// Campaigns waiting for a SIM may go on now.
+  Future<void> releaseHeld(DateTime now) => _db.rawUpdate(
+      "UPDATE campaigns SET resume_at = ?, updated_at = ? WHERE status = 'paused' AND paused_reason = 'sim_refusing'",
+      [DateTime.fromMillisecondsSinceEpoch(now.millisecondsSinceEpoch, isUtc: true).toIso8601String(), _now()]);
+
+  /// Contacts++'s own sign-in codes: they can't wait for a SIM or a limit.
+  static const urgentCampaigns = {'API · Sign-in codes', 'API · Support sign-in codes'};
+
+  /// Gives up on a campaign's waiting texts, saying why, so whoever asked for
+  /// them can use another way at once.
+  Future<void> failPending(int campaignId, String errorCode, String why) async {
+    while (true) {
+      final r = await nextPending(campaignId, channel: MessageChannel.sms);
+      if (r == null) return;
+      final id = await beginAttempt(r.id, 'not_sent');
+      await applyResult(id, RecipientStatus.failed, errorCode: errorCode, errorMessage: why);
+    }
   }
 
   Future<int> cancelPending(int campaignId) => _db.update('campaign_recipients',
@@ -223,8 +309,11 @@ class AttemptRepository {
     final out = computeCampaignOutcome(await _counts(campaignId));
     if (out == null || out == cur) return out;
     final now = _now();
-    await _db.rawUpdate("UPDATE campaigns SET status=?, completed_at=?, updated_at=? WHERE id=?",
-        [out == CampaignStatus.partiallyCompleted ? 'partially_completed' : out.name, now, now, campaignId]);
+    // Only if nothing changed it meanwhile: one just cancelled or paused stays so.
+    await _db.rawUpdate("UPDATE campaigns SET status=?, completed_at=?, updated_at=? WHERE id=? AND status=?", [
+      out == CampaignStatus.partiallyCompleted ? 'partially_completed' : out.name, now, now, campaignId, //
+      rows.first['status'],
+    ]);
     return out;
   }
 

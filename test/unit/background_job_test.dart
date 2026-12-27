@@ -125,7 +125,7 @@ void main() {
     now = DateTime(2026, 10, 25, 8); // Sunday 08:00
     groupId = await GroupRepository(db).create('G');
   });
-  tearDown(() async { await orch.dispose(); await db.close(); });
+  tearDown(() async { await pumpEventQueue(); await orch.flushEvents(); await orch.dispose(); await db.close(); });
 
   test('send job: sends everyone, waits for callbacks, reports, sets next wake-up, finishes', () async {
     final id = await campaign(3);

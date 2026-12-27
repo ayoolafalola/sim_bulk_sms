@@ -35,10 +35,11 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
     private var sink: EventChannel.EventSink? = null
     private var pendingPermissionResult: MethodChannel.Result? = null
 
-    private data class Op(val recipientId: Int, val parts: Int, var sentOk: Int = 0,
-                          var failed: Boolean = false, val row: Uri? = null) // row: in the phone's message store
+    private data class Op(val recipientId: Int, val parts: Int, var sentOk: Int = 0, var refused: Int = 0,
+                          var code: Int = 0, var networkCode: Int = -1, val row: Uri? = null) // row: in the phone's message store
     private val ops = ConcurrentHashMap<Int, Op>() // attemptId -> sent-callback state, until sent or failed
 
+    private val PARTS_WAIT_MS = 30_000L
     private val ACTION_SENT = "app.sim_bulk_sms.SMS_SENT"
     private val ACTION_DELIVERED = "app.sim_bulk_sms.SMS_DELIVERED"
 
@@ -48,22 +49,37 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
             val op = ops[attemptId] ?: return // unknown/finished attempt (e.g. after process death): ignore
             synchronized(op) {
                 if (i.action == ACTION_SENT) {
-                    if (resultCode == Activity.RESULT_OK) {
-                        op.sentOk++
-                        if (op.sentOk == op.parts && !op.failed) {
-                            op.row?.let { MessageStore.markSent(c, it) }
-                            emit("sendSucceeded", op.recipientId, attemptId)
-                            ops.remove(attemptId)
+                    if (resultCode == Activity.RESULT_OK) op.sentOk++
+                    else {
+                        if (op.refused++ == 0) {
+                            op.code = resultCode; op.networkCode = i.getIntExtra("errorCode", -1)
+                            // The other parts of a long text say whether some of it went; one that
+                            // stays silent doesn't hold the result back for long.
+                            if (op.parts > 1) main.postDelayed({ settle(attemptId, op) }, PARTS_WAIT_MS)
                         }
-                    } else if (!op.failed) {
-                        op.failed = true; ops.remove(attemptId)
-                        op.row?.let { MessageStore.markFailed(c, it, resultCode) }
-                        emit("sendFailed", op.recipientId, attemptId, mapError(resultCode),
-                            SendFailure.describe(resultCode, i.getIntExtra("errorCode", -1)))
                     }
+                    if (op.sentOk + op.refused >= op.parts) settle(attemptId, op)
                 }
             }
         }
+    }
+
+    /**
+     * Records a text once all its parts answered. One that went in part is
+     * "partly_sent": the person may have some of it, so it isn't sent again by itself.
+     */
+    private fun settle(attemptId: Int, op: Op) = synchronized(op) {
+        if (!ops.remove(attemptId, op)) return@synchronized // settled already
+        if (op.refused == 0) {
+            op.row?.let { MessageStore.markSent(ctx, it) }
+            emit("sendSucceeded", op.recipientId, attemptId)
+            return@synchronized
+        }
+        op.row?.let { MessageStore.markFailed(ctx, it, op.code) }
+        val why = SendFailure.describe(op.code, op.networkCode)
+        if (op.sentOk > 0) emit("sendFailed", op.recipientId, attemptId, "partly_sent",
+            "${op.sentOk} of ${op.parts} parts were sent. $why")
+        else emit("sendFailed", op.recipientId, attemptId, mapError(op.code), why)
     }
 
     init {
@@ -150,11 +166,13 @@ class SmsBridge(context: Context, private val activity: Activity? = null) :
         if (!has(Manifest.permission.READ_PHONE_STATE)) return emptyList()
         return try {
             val sm = ctx.getSystemService(SubscriptionManager::class.java)
+            val usual = SubscriptionManager.getDefaultSmsSubscriptionId()
             sm.activeSubscriptionInfoList.orEmpty().map {
                 mapOf("id" to it.subscriptionId, "slot" to it.simSlotIndex,
                       "label" to it.displayName?.toString(), "carrier" to it.carrierName?.toString(),
                       // The SIM's country ("ng"), to read local numbers that reach it.
-                      "country" to it.countryIso?.takeIf { c -> c.isNotBlank() })
+                      "country" to it.countryIso?.takeIf { c -> c.isNotBlank() },
+                      "isDefault" to (it.subscriptionId == usual))
             } // phone number deliberately not read
         } catch (e: SecurityException) { emptyList() }
     }

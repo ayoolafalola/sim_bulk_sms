@@ -210,9 +210,12 @@ class BackgroundJob {
       await campaigns.setStatus(campaignId, CampaignStatus.ready);
       return _send(campaignId, subscriptionId: subscriptionId);
     }
+    // The SIM's own notice said it already, or this campaign was already waiting
+    // for a SIM: not again for each text that joins it.
+    if (hit?.kind == LimitKind.simRefusing || (hit?.kind == LimitKind.noSim && c.pausedReason == 'no_sim')) return;
     final limit = hit == null
         ? ''
-        : '${limitLabel(hit.kind, email: hit.email)} reached. Resumes automatically at ${formatWhen(hit.resumeAt, now: _clock())}. ';
+        : '${waitText(hit.kind, hit.resumeAt, email: hit.email, now: _clock())} ';
     final after = await campaigns.get(campaignId);
     final pausedByYou = after?.status == CampaignStatus.paused && after?.pausedReason == 'user';
     await host.notifyResult(

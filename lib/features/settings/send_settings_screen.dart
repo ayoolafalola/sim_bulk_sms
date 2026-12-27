@@ -11,7 +11,9 @@ import '../../domain/models/send_settings.dart';
 import '../../platform/contacts_plus/contacts_number_service.dart';
 import '../../platform/sms/sms_capability_service.dart';
 import '../numbers/number_ui.dart';
+import '../campaigns/campaign_labels.dart';
 import '../common/page_layout.dart';
+import '../sms_sending/sim_health.dart';
 
 /// "NG (+234)" for every country the phone-number library knows, sorted by code.
 final List<({String code, String label})> countryOptions = [
@@ -19,8 +21,16 @@ final List<({String code, String label})> countryOptions = [
     (code: c.name, label: '${c.name} (+${PhoneNumber(isoCode: c, nsn: '').countryCode})'),
 ];
 
-/// Delay between messages, hourly/daily limits and default country. Changes
-/// save immediately and apply to the next message (also in the background).
+/// "3 s apart · 100 an hour · 300 a day".
+String limitsText(SendSettings s) => [
+      if (s.delaySeconds > 0) '${s.delaySeconds} s apart',
+      s.hourlyLimit > 0 ? '${s.hourlyLimit} an hour' : 'no hourly limit',
+      s.dailyLimit > 0 ? '${s.dailyLimit} a day' : 'no daily limit',
+    ].join(' · ');
+
+/// Which SIMs may send, each with its delay and limits, the whole phone's
+/// limits and the default country. Changes save immediately and apply to the
+/// next message (also in the background).
 class SendSettingsScreen extends ConsumerStatefulWidget {
   const SendSettingsScreen({super.key});
 
@@ -30,14 +40,14 @@ class SendSettingsScreen extends ConsumerStatefulWidget {
 
 class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   SendSettings? _s;
-  final _hourly = TextEditingController();
-  final _daily = TextEditingController();
   Timer? _saveDebounce;
-  ({int hour, int day})? _usage;
 
-  /// SIMs in this phone; null until known (or where SIMs can't be listed).
-  List<SimSubscription>? _subs;
-  int? get _simCount => _subs?.length;
+  /// Texts sent in the last hour and day, by slot; null for the whole phone.
+  Map<int?, ({int hour, int day})> _usage = const {};
+
+  /// SIMs in this phone; empty until known (or where they can't be listed).
+  List<SimSubscription> _subs = const [];
+  Map<int, SimState> _health = const {};
 
   late final SettingsRepository _repo;
   bool _unsaved = false;
@@ -53,29 +63,32 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   void dispose() {
     _saveDebounce?.cancel();
     if (_unsaved && _s != null) _repo.save(_s!); // flush the last change
-    _hourly.dispose();
-    _daily.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     final s = await _repo.load();
-    final now = DateTime.now();
-    final sent = await ref.read(attemptRepositoryProvider).sendTimesSince(now.subtract(const Duration(hours: 24)));
-    List<SimSubscription>? sims;
+    final attempts = ref.read(attemptRepositoryProvider);
+    var sims = const <SimSubscription>[];
     try {
       final sms = ref.read(smsServiceProvider);
-      if ((await sms.getCapabilities()).canSelectSim) {
+      if ((await sms.getCapabilities()).platform == SmsPlatform.android) {
         sims = [...await sms.getAvailableSubscriptions()]..sort((a, b) => a.slotIndex.compareTo(b.slotIndex));
       }
-    } catch (_) {/* no SIM list on this phone: the switch explains */}
+    } catch (_) {/* no SIM list on this phone: the card explains */}
+    final now = DateTime.now();
+    final usage = <int?, ({int hour, int day})>{};
+    for (final slot in <int?>[null, for (final x in sims) x.slot]) {
+      final sent = await attempts.sendTimesSince(now.subtract(const Duration(hours: 24)), slot: slot);
+      usage[slot] = (hour: sent.where((t) => now.difference(t) < const Duration(hours: 1)).length, day: sent.length);
+    }
+    final health = SimHealth.read(await _repo.simHealth());
     if (!mounted) return;
     setState(() {
       _s = s;
       _subs = sims;
-      _hourly.text = '${s.hourlyLimit > 0 ? s.hourlyLimit : SendSettings.defaultHourlyLimit}';
-      _daily.text = '${s.dailyLimit > 0 ? s.dailyLimit : SendSettings.defaultDailyLimit}';
-      _usage = (hour: sent.where((t) => now.difference(t) < const Duration(hours: 1)).length, day: sent.length);
+      _usage = usage;
+      _health = health;
     });
   }
 
@@ -91,133 +104,234 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
     });
   }
 
-  /// What texts go from: ask each time, one SIM, every SIM in turn, or the
-  /// member's Contacts++ number. Where the phone can't list its SIMs and
-  /// there's no number, only the all-SIMs switch (explained). Without a
+  /// A paused SIM is tried with one text now instead of at its next time.
+  Future<void> _tryNow() async {
+    await SimHealth(settings: _repo, attempts: ref.read(attemptRepositoryProvider)).tryNow();
+    await ref.read(backgroundSendServiceProvider)?.checkNow();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('One waiting text is tried now. If it goes, the rest follow.')));
+    await _load();
+  }
+
+  String _usageText(int? slot) {
+    final u = _usage[slot];
+    return u == null ? '' : 'Sent: ${u.hour} in the last hour, ${u.day} in the last 24 hours.';
+  }
+
+  Future<void> _editSim(SimSubscription sim) => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (ctx) => SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.viewInsetsOf(ctx).bottom),
+          child: SafeArea(
+            top: false,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(simName(sim), style: Theme.of(ctx).textTheme.titleLarge),
+              const SizedBox(height: 4),
+              Text(_usageText(sim.slot), style: Theme.of(ctx).textTheme.bodySmall),
+              const SizedBox(height: 12),
+              LimitsEditor(
+                value: _s!.forSlot(sim.slot),
+                onChanged: (v) => _update(_s!.withSimRule(sim.slot,
+                    delaySeconds: v.delaySeconds, hourlyLimit: v.hourlyLimit, dailyLimit: v.dailyLimit)),
+              ),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
+              ),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _simTile(SendSettings s, SimSubscription sim, TextStyle? small) {
+    final on = s.isOn(sim.slot);
+    final health = _health[sim.slot];
+    final scheme = Theme.of(context).colorScheme;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      ListTile(
+        contentPadding: const EdgeInsets.only(left: 16, right: 8),
+        title: Text(simName(sim)),
+        subtitle: Text(on ? limitsText(s.forSlot(sim.slot)) : 'Off: no campaign, web or API text goes from it.',
+            style: small),
+        onTap: on ? () => _editSim(sim) : null,
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (on)
+            IconButton(
+                onPressed: () => _editSim(sim),
+                icon: const Icon(Icons.tune),
+                tooltip: 'Delay and limits for ${simShortName(sim)}'),
+          Switch(
+            value: on,
+            onChanged: (v) => _update(s.withSimOn(sim.slot, v, known: [for (final x in _subs) x.slot])),
+          ),
+        ]),
+      ),
+      if (on && health != null && health.paused)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+          child: Row(children: [
+            Expanded(
+              child: Text(
+                  'Paused: it refused ${health.refused} texts in a row.'
+                  '${health.retryAt == null ? '' : ' One is tried again at ${formatWhen(health.retryAt!)}.'}',
+                  style: small?.copyWith(color: scheme.error)),
+            ),
+            TextButton(onPressed: _tryNow, child: const Text('Try now')),
+          ]),
+        )
+      else if (on && health != null && health.refused > 0)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+          child: Text('It refused the last ${health.refused} texts. Still sending.',
+              style: small?.copyWith(color: scheme.error)),
+        ),
+    ]);
+  }
+
+  /// The SIMs that may send, and the member's Contacts++ number. Without a
   /// number, a card says what one is and where to get it.
   Widget _simCard(SendSettings s, TextStyle? small) {
-    final subs = _subs ?? const <SimSubscription>[];
+    final titles = Theme.of(context).textTheme.titleSmall;
     final texting = ref.watch(numberTextingProvider);
     final numbers = texting.valueOrNull?.numbers ?? const <ContactsNumber>[];
     final notAllowed = texting.valueOrNull?.allowed == false;
-    final getNumber = texting.hasValue && numbers.isEmpty
-        ? Padding(
-            padding: const EdgeInsets.only(top: 8, bottom: 8),
-            child: notAllowed ? const AllowNumberTextsCard() : const GetNumberCard())
-        : const SizedBox.shrink();
-    if (subs.isEmpty && numbers.isEmpty && s.numberId == null) {
-      return Column(children: [
-        Card(
-          child: SwitchListTile(
-            title: const Text('Send from all SIMs'),
-            subtitle: Text(
-                'Texts take turns across every SIM in the phone, so more go out each minute. '
-                'This phone can\'t choose a SIM, so texts go from its default SIM.',
-                style: small),
-            value: s.useAllSims,
-            onChanged: (on) => _update(s.copyWith(useAllSims: on)),
-          ),
-        ),
-        getNumber,
-      ]);
-    }
-    final n = subs.length;
-    final missing = subs.isNotEmpty &&
-        s.numberId == null &&
-        s.simSlot != null &&
-        !s.useAllSims &&
-        subs.every((x) => x.slotIndex != s.simSlot! - 1);
     // The chosen number, kept while offline; gone when Contacts++ no longer lists it.
     final numberGone =
         s.numberId != null && texting.hasValue && !notAllowed && numbers.every((x) => x.id != s.numberId);
     final credit = texting.valueOrNull?.availableCents;
-    // 'ask', 'all', the slot ("2") or "number:<id>".
-    final value = s.simChoice ?? 'ask';
+    final on = _subs.where((x) => s.isOn(x.slot)).length;
+    // Switched on, but their SIM isn't in the phone now.
+    final away = [
+      for (final e in s.simRules.entries)
+        if (e.value.on && _subs.isNotEmpty && _subs.every((x) => x.slot != e.key)) e.key
+    ]..sort();
     return Column(children: [
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.only(top: 12, bottom: 4),
-          child: RadioGroup<String>(
-            groupValue: value,
-            onChanged: (v) => _update(switch (v) {
-              'all' => s.withSims(all: true),
-              'ask' || null => s.withSims(),
-              final other when numberIdOf(other) != null => s.withSims(number: numberIdOf(other)),
-              final slot => s.withSims(slot: int.parse(slot)),
-            }),
+      if (numbers.isNotEmpty || s.numberId != null) ...[
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12, bottom: 4),
+            child: RadioGroup<String>(
+              groupValue: s.numberId ?? '',
+              onChanged: (v) => _update(s.withNumber((v ?? '').isEmpty ? null : v)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16), child: Text('Send texts from', style: titles)),
+                RadioListTile<String>(
+                  value: '',
+                  title: const Text('This phone\'s SIMs'),
+                  subtitle: Text('The ones that are on below.', style: small),
+                ),
+                for (final number in numbers)
+                  RadioListTile<String>(
+                    value: number.id,
+                    title: Text(number.label),
+                    subtitle: Text(
+                        '${number.ready ? '' : 'Getting ready: texts go from it once it\'s live. '}'
+                        'Paid from Contacts++ call credit${credit == null ? '' : ' (${formatCents(credit)} left)'}, '
+                        'up to ${texting.valueOrNull?.maxPerDay ?? 200} texts a day. Works without a SIM. '
+                        'Texts to other countries cost more and may not arrive.',
+                        style: small),
+                  ),
+                if (s.numberId != null && (numberGone || notAllowed || !texting.hasValue))
+                  RadioListTile<String>(
+                    value: s.numberId!,
+                    title: const Text('Your Contacts++ number'),
+                    subtitle: Text(
+                        numberGone
+                            ? 'It\'s no longer yours: campaigns stop before sending until you choose again.'
+                            : notAllowed
+                                ? 'Allow Messages++ to text from it (below), or choose a SIM.'
+                                : 'Couldn\'t reach Contacts++ to check it. Texts go from it when it\'s reachable.',
+                        style: small),
+                  ),
+              ]),
+            ),
+          ),
+        ),
+        const SizedBox(height: 8),
+      ],
+      if (_subs.isEmpty)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(
+                  s.someSimsOff
+                      ? 'Messages++ can\'t see this phone\'s SIMs now, so texts wait: only the SIMs you turned on may '
+                          'send. Check that a SIM is in and that Messages++ has the Phone permission.'
+                      : 'This phone doesn\'t list its SIMs, so texts go from its default SIM.',
+                  style: small),
+              const SizedBox(height: 8),
+              LimitsEditor(value: s, onChanged: _update),
+              Text(_usageText(null), style: small),
+            ]),
+          ),
+        )
+      else
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.only(top: 12, bottom: 4),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text('Send texts from', style: Theme.of(context).textTheme.titleSmall),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('SIMs that may send', style: titles),
+                  const SizedBox(height: 4),
+                  Text('Campaigns and texts from the web and the API go only from SIMs that are on.', style: small),
+                ]),
               ),
-              RadioListTile<String>(
-                value: 'ask',
-                title: Text(n > 1 ? 'Ask each time' : 'This phone\'s SIM'),
-                subtitle: Text(
-                    n > 1
-                        ? 'You choose when you send a campaign. Texts from the web and the API go from the '
-                            'phone\'s default SIM, unless a SIM is chosen there.'
-                        : 'Texts go from the SIM in the phone.',
-                    style: small),
-              ),
-              if (n > 1)
-                for (final sub in subs)
-                  RadioListTile<String>(
-                    value: '${sub.slotIndex + 1}',
-                    title: Text(simName(sub)),
-                    subtitle: Text('Every text goes from this SIM, without asking.', style: small),
-                  ),
-              if (missing)
-                RadioListTile<String>(
-                  value: '${s.simSlot}',
-                  title: Text('SIM ${s.simSlot}'),
-                  subtitle: Text('Not in the phone now: texts go from the default SIM until it is back.', style: small),
+              for (final sim in _subs) _simTile(s, sim, small),
+              for (final slot in away)
+                ListTile(
+                  contentPadding: const EdgeInsets.only(left: 16, right: 8),
+                  title: Text('SIM $slot'),
+                  subtitle: Text('On, but not in the phone now.', style: small),
+                  trailing: Switch(
+                      value: true,
+                      onChanged: (v) => _update(s.withSimOn(slot, v, known: [for (final x in _subs) x.slot]))),
                 ),
-              if (n > 0)
-                RadioListTile<String>(
-                  value: 'all',
-                  title: const Text('All SIMs in turn'),
-                  subtitle: Text(
-                      n > 1
-                          ? 'Texts take turns across all $n SIMs, so about $n times as many go out each minute.'
-                          : 'Texts take turns across every SIM, so more go out each minute. '
-                              'This phone has one SIM now; it starts when you add another.',
-                      style: small),
+              if (on == 0)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                  child: Text('No SIM in the phone is on: campaigns and texts from the web wait until one is.',
+                      style: small?.copyWith(color: Theme.of(context).colorScheme.error)),
                 ),
-              for (final number in numbers)
-                RadioListTile<String>(
-                  value: '$numberChoicePrefix${number.id}',
-                  title: Text(number.label),
-                  subtitle: Text(
-                      '${number.ready ? '' : 'Getting ready: texts go from it once it\'s live. '}'
-                      'Paid from Contacts++ call credit${credit == null ? '' : ' (${formatCents(credit)} left)'}, '
-                      'up to ${texting.valueOrNull?.maxPerDay ?? 200} texts a day. Works without a SIM. '
-                      'Texts to other countries cost more and may not arrive.',
-                      style: small),
+              if (on > 1) ...[
+                const Divider(),
+                Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Text('With more than one SIM on', style: titles)),
+                RadioGroup<bool>(
+                  groupValue: s.useAllSims,
+                  onChanged: (v) => _update(s.copyWith(useAllSims: v ?? false)),
+                  child: Column(children: [
+                    RadioListTile<bool>(
+                      value: true,
+                      title: const Text('Take turns'),
+                      subtitle: Text('More texts go out each minute. If one SIM stops, the others carry on.', style: small),
+                    ),
+                    RadioListTile<bool>(
+                      value: false,
+                      title: const Text('Ask each time'),
+                      subtitle: Text(
+                          'You choose when you send a campaign. Texts from the web and the API go from the '
+                          'phone\'s default SIM if it is on, unless a SIM is chosen there.',
+                          style: small),
+                    ),
+                  ]),
                 ),
-              if (s.numberId != null && (numberGone || notAllowed || !texting.hasValue))
-                RadioListTile<String>(
-                  value: s.simChoice!,
-                  title: const Text('Your Contacts++ number'),
-                  subtitle: Text(
-                      numberGone
-                          ? 'It\'s no longer yours: campaigns stop before sending until you choose again.'
-                          : notAllowed
-                              ? 'Allow Messages++ to text from it (below), or choose a SIM.'
-                              : 'Couldn\'t reach Contacts++ to check it. Texts go from it when it\'s reachable.',
-                      style: small),
-                ),
+              ],
             ]),
           ),
         ),
-      ),
-      getNumber,
+      if (texting.hasValue && numbers.isEmpty)
+        Padding(
+            padding: const EdgeInsets.only(top: 8, bottom: 8),
+            child: notAllowed ? const AllowNumberTextsCard() : const GetNumberCard()),
     ]);
-  }
-
-  int _parse(TextEditingController c, int fallback) {
-    final v = int.tryParse(c.text.trim());
-    return v == null || v < 1 ? fallback : v;
   }
 
   @override
@@ -228,36 +342,8 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
           appBar: AppBar(title: const Text('Send settings')), body: const Center(child: CircularProgressIndicator()));
     }
     final small = Theme.of(context).textTheme.bodySmall;
-    // What the whole phone may send: each SIM's limits, times the SIMs taking turns.
-    final phone = s.useAllSims ? s.forSims(_simCount ?? 1) : s;
-    Widget limit({
-      required String title,
-      required int value,
-      required TextEditingController ctrl,
-      required int fallback,
-      required SendSettings Function(int) set,
-    }) =>
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(title),
-                value: value > 0,
-                onChanged: (on) => _update(set(on ? _parse(ctrl, fallback) : 0)),
-              ),
-              if (value > 0)
-                TextField(
-                  controller: ctrl,
-                  keyboardType: TextInputType.number,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(labelText: 'Messages', isDense: true),
-                  onChanged: (_) => _update(set(_parse(ctrl, fallback))),
-                ),
-            ]),
-          ),
-        );
+    final phone = s.phoneOnly;
+    final phoneOff = phone.delaySeconds == 0 && phone.hourlyLimit == 0 && phone.dailyLimit == 0;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Send settings')),
@@ -267,47 +353,35 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
             'These settings apply to the next message, including scheduled and background sends.',
             style: small),
         const SizedBox(height: 16),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Delay between messages: ${s.delaySeconds} s', style: Theme.of(context).textTheme.titleSmall),
-              Slider(
-                value: s.delaySeconds.toDouble(),
-                min: SendSettings.minDelay.toDouble(),
-                max: SendSettings.maxDelay.toDouble(),
-                divisions: SendSettings.maxDelay - SendSettings.minDelay,
-                label: '${s.delaySeconds} s',
-                onChanged: (v) => _update(s.copyWith(delaySeconds: v.round())),
-              ),
-            ]),
-          ),
-        ),
         _simCard(s, small),
         const SizedBox(height: 8),
-        limit(
-            title: 'Hourly limit',
-            value: s.hourlyLimit,
-            ctrl: _hourly,
-            fallback: SendSettings.defaultHourlyLimit,
-            set: (v) => s.copyWith(hourlyLimit: v)),
-        limit(
-            title: 'Daily limit',
-            value: s.dailyLimit,
-            ctrl: _daily,
-            fallback: SendSettings.defaultDailyLimit,
-            set: (v) => s.copyWith(dailyLimit: v)),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
-          child: Text(
-            '${s.useAllSims ? 'The delay and limits are for each SIM. ' : ''}'
-            'Limits count messages sent in the last 60 minutes and the last 24 hours. '
-            'When one is reached, sending pauses and resumes automatically.'
-            '${_usage == null ? '' : '\nSent in the last hour: ${_usage!.hour}'
-                '${phone.hourlyLimit > 0 ? ' / ${phone.hourlyLimit}' : ''} · last 24 h: ${_usage!.day}'
-                '${phone.dailyLimit > 0 ? ' / ${phone.dailyLimit}' : ''}'}',
-            style: small,
+        Card(
+          clipBehavior: Clip.antiAlias,
+          child: ExpansionTile(
+            title: const Text('Advanced: whole phone'),
+            subtitle: Text(phoneOff ? 'Off: only each SIM\'s own limits' : limitsText(phone), style: small),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              Text(
+                  'For all SIMs together, on top of each SIM\'s own limits. Whichever is reached first applies. '
+                  '${_usageText(null)}',
+                  style: small),
+              LimitsEditor(
+                value: phone,
+                minDelay: 0,
+                delayTitle: 'Shortest gap between any two texts',
+                onChanged: (v) => _update(s.copyWith(
+                    phoneDelaySeconds: v.delaySeconds, phoneHourlyLimit: v.hourlyLimit, phoneDailyLimit: v.dailyLimit)),
+              ),
+            ],
           ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+          child: Text(
+              'Limits count texts sent in the last 60 minutes and the last 24 hours. '
+              'When one is reached, sending pauses and resumes automatically.',
+              style: small),
         ),
         const SizedBox(height: 16),
         Card(
@@ -337,4 +411,86 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
       ]),
     );
   }
+}
+
+/// The delay between texts and the hourly and daily limits, for one SIM or the
+/// whole phone.
+class LimitsEditor extends StatefulWidget {
+  const LimitsEditor(
+      {super.key,
+      required this.value,
+      required this.onChanged,
+      this.minDelay = SendSettings.minDelay,
+      this.delayTitle = 'Delay between messages'});
+  final SendSettings value;
+  final ValueChanged<SendSettings> onChanged;
+  final int minDelay;
+  final String delayTitle;
+
+  @override
+  State<LimitsEditor> createState() => _LimitsEditorState();
+}
+
+class _LimitsEditorState extends State<LimitsEditor> {
+  // Its own copy: in a sheet, the page behind it doesn't rebuild this one.
+  late SendSettings _v = widget.value;
+  late final _hourly =
+      TextEditingController(text: '${_v.hourlyLimit > 0 ? _v.hourlyLimit : SendSettings.defaultHourlyLimit}');
+  late final _daily =
+      TextEditingController(text: '${_v.dailyLimit > 0 ? _v.dailyLimit : SendSettings.defaultDailyLimit}');
+
+  @override
+  void dispose() {
+    _hourly.dispose();
+    _daily.dispose();
+    super.dispose();
+  }
+
+  void _set({int? delay, int? hourly, int? daily}) {
+    // On top of the newest settings, which may have changed elsewhere on the page.
+    setState(() => _v = widget.value.copyWith(
+        delaySeconds: delay ?? _v.delaySeconds, hourlyLimit: hourly ?? _v.hourlyLimit, dailyLimit: daily ?? _v.dailyLimit));
+    widget.onChanged(_v);
+  }
+
+  static int _parse(TextEditingController c, int fallback) {
+    final v = int.tryParse(c.text.trim());
+    return v == null || v < 1 ? fallback : v;
+  }
+
+  Widget _limit(String title, int value, TextEditingController ctrl, int fallback, ValueChanged<int> set) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: Text(title),
+          value: value > 0,
+          onChanged: (on) => set(on ? _parse(ctrl, fallback) : 0),
+        ),
+        if (value > 0)
+          TextField(
+            controller: ctrl,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: const InputDecoration(labelText: 'Messages', isDense: true),
+            onChanged: (_) => set(_parse(ctrl, fallback)),
+          ),
+      ]);
+
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const SizedBox(height: 8),
+        Text('${widget.delayTitle}: ${_v.delaySeconds == 0 ? 'off' : '${_v.delaySeconds} s'}',
+            style: Theme.of(context).textTheme.titleSmall),
+        Slider(
+          value: _v.delaySeconds.toDouble(),
+          min: widget.minDelay.toDouble(),
+          max: SendSettings.maxDelay.toDouble(),
+          divisions: SendSettings.maxDelay - widget.minDelay,
+          label: '${_v.delaySeconds} s',
+          onChanged: (v) => _set(delay: v.round()),
+        ),
+        _limit('Hourly limit', _v.hourlyLimit, _hourly, SendSettings.defaultHourlyLimit, (v) => _set(hourly: v)),
+        _limit('Daily limit', _v.dailyLimit, _daily, SendSettings.defaultDailyLimit, (v) => _set(daily: v)),
+        const SizedBox(height: 12),
+      ]);
 }

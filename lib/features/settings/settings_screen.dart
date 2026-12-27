@@ -98,8 +98,8 @@ class SettingsScreen extends ConsumerWidget {
           const SectionLabel('Sending safely'),
           _Group(children: [
             _Row('Delay between messages', s == null ? '' : '${s.delaySeconds} s', () => context.push('/settings/send')),
-            _Row('Hourly limit', s == null ? '' : limit(s.hourlyLimit), () => context.push('/settings/send')),
-            _Row('Daily limit', s == null ? '' : limit(s.dailyLimit), () => context.push('/settings/send')),
+            _Row('Hourly limit', s == null ? '' : limit(s.overall.hourlyLimit), () => context.push('/settings/send')),
+            _Row('Daily limit', s == null ? '' : limit(s.overall.dailyLimit), () => context.push('/settings/send')),
           ]),
           const SectionLabel('Email'),
           _Group(children: [

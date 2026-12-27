@@ -3,7 +3,9 @@ import 'package:sim_bulk_sms/data/database/app_database.dart';
 import 'package:sim_bulk_sms/data/repositories/campaign_repository.dart';
 import 'package:sim_bulk_sms/domain/models/statuses.dart';
 import 'package:sim_bulk_sms/features/campaigns/campaign_labels.dart';
+import 'package:sim_bulk_sms/domain/models/send_settings.dart';
 import 'package:sim_bulk_sms/features/relay/relay_runner.dart';
+import 'package:sim_bulk_sms/features/sms_sending/sim_health.dart';
 import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -145,10 +147,21 @@ void main() {
     await runner.reportSims(subs);
     await runner.reportSims(subs);
     expect(transport.simReports, [
-      [{'slot': 1, 'label': 'MTN NG · Work'}, {'slot': 2, 'label': 'Airtel'}],
+      [{'slot': 1, 'label': 'MTN NG · Work', 'state': 'ok'}, {'slot': 2, 'label': 'Airtel', 'state': 'ok'}],
     ]);
     await runner.reportSims(const [SimSubscription(id: 3, slotIndex: 0, carrier: 'MTN NG')]);
-    expect(transport.simReports.last, [{'slot': 1, 'label': 'MTN NG'}]);
+    expect(transport.simReports.last, [{'slot': 1, 'label': 'MTN NG', 'state': 'ok'}]);
+
+    // One turned off in Send settings: Contacts++ doesn't hear of it. One in trouble says so.
+    await runner.reportSims(subs,
+        cfg: const SendSettings(simRules: {2: SimRule()}, otherSimsOn: false),
+        health: {2: SimState(refused: 5, reason: 'No airtime', pausedAt: DateTime(2026), retryAt: DateTime(2026))});
+    expect(transport.simReports.last, [
+      {'slot': 2, 'label': 'Airtel', 'state': 'paused', 'refused': 5, 'reason': 'No airtime'},
+    ]);
+    final reports = transport.simReports.length;
+    await runner.reportSims(const []);
+    expect(transport.simReports, hasLength(reports), reason: 'a phone that lists no SIMs says nothing');
   });
 
   test("the day's texts of one kind share a campaign, even after it finished", () async {
