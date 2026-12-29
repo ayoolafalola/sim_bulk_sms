@@ -25,6 +25,7 @@ h2 { font-size: 1.15rem; margin: 22px 0 8px; }
 p { margin: 6px 0; }
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }
+.textlink { border: 0; padding: 0; background: none; color: var(--brand); font: inherit; text-decoration: underline; cursor: pointer; }
 
 header.top {
   position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px;

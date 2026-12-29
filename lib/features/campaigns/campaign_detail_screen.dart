@@ -25,6 +25,7 @@ import '../../app/app_info.dart';
 import '../../app/theme.dart';
 import '../common/ui.dart';
 import 'campaign_labels.dart';
+import 'message_counter.dart';
 import '../common/page_layout.dart';
 import '../pro/pro_screen.dart';
 import '../relay/relay_controller.dart';
@@ -396,10 +397,13 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
     final shared = {...?await ref.read(composerProvider).sharedValues?.call()};
     final draft = TemplateRenderer.withoutPersonal(c.messageTemplate, keep: shared.keys.toSet())
         .replaceAllMapped(RegExp(r'\{([a-z_][a-z0-9_]*)\}'), (m) => shared[m.group(1)] ?? '');
+    final signature = await ref.read(campaignRepositoryProvider).signatureOff(_id)
+        ? null
+        : await ref.read(settingsRepositoryProvider).signature();
     if (!mounted) return null;
     return showDialog<String>(
       context: context,
-      builder: (ctx) => _SameTextDialog(draft: draft.trim(), people: pending.length),
+      builder: (ctx) => _SameTextDialog(draft: draft.trim(), people: pending.length, signature: signature),
     );
   }
 
@@ -922,8 +926,9 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
 
 /// The text everyone gets when a campaign with names goes to many at once.
 class _SameTextDialog extends StatefulWidget {
-  const _SameTextDialog({required this.draft, required this.people});
+  const _SameTextDialog({required this.draft, required this.people, this.signature});
   final String draft;
+  final String? signature;
   final int people;
 
   @override
@@ -952,6 +957,11 @@ class _SameTextDialogState extends State<_SameTextDialog> {
               maxLines: 8,
               decoration: const InputDecoration(labelText: 'Message', border: OutlineInputBorder()),
               onChanged: (_) => setState(() {}),
+            ),
+            MessageCounter(
+              template: _text.text,
+              signature: widget.signature,
+              onUsePlain: (plain) => setState(() => replaceKeepingCursor(_text, plain)),
             ),
           ]),
         ),

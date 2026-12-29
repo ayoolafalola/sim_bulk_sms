@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../campaigns/campaign_labels.dart';
+import '../campaigns/message_counter.dart';
 import '../common/page_layout.dart';
 import '../common/ui.dart';
 import '../organizations/organizations_controller.dart';
@@ -436,6 +437,16 @@ class _SettingsTabState extends ConsumerState<_SettingsTab> {
                   decoration: const InputDecoration(labelText: 'Message'),
                   onChanged: (_) => setState(() => _dirty = true),
                 ),
+                MessageCounter(
+                  template: _template.text,
+                  sample: sampleText(_template.text, _w.name),
+                  onUsePlain: _busy
+                      ? null
+                      : (plain) => setState(() {
+                            replaceKeepingCursor(_template, plain);
+                            _dirty = true;
+                          }),
+                ),
                 const SizedBox(height: 8),
                 PlaceholderChips(controller: _template, onChanged: () => setState(() => _dirty = true)),
                 const SizedBox(height: 12),
@@ -542,7 +553,7 @@ class _TemplatesTab extends ConsumerWidget {
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         heroTag: 'ws-template',
-        onPressed: () => editTemplate(context, ref, org, null),
+        onPressed: () => editTemplate(context, ref, workspace, null),
         icon: const Icon(Icons.add),
         label: const Text('New template'),
       ),
@@ -567,7 +578,7 @@ class _TemplatesTab extends ConsumerWidget {
                         subtitle: Text([templateBody(t.data), if (t.error != null) t.error!].join(' · '),
                             maxLines: 2, overflow: TextOverflow.ellipsis),
                         trailing: t.pending ? const StatusTag('Saving') : const Icon(Icons.chevron_right),
-                        onTap: () => editTemplate(context, ref, org, t),
+                        onTap: () => editTemplate(context, ref, workspace, t),
                       );
                     },
                   ),
@@ -577,7 +588,8 @@ class _TemplatesTab extends ConsumerWidget {
 }
 
 /// A template's name and message, edited in a sheet.
-Future<void> editTemplate(BuildContext context, WidgetRef ref, String org, WorkspaceRecord? t) async {
+Future<void> editTemplate(BuildContext context, WidgetRef ref, Workspace workspace, WorkspaceRecord? t) async {
+  final org = workspace.id;
   final name = TextEditingController(text: t?.name ?? '');
   final body = TextEditingController(text: t == null ? '' : templateBody(t.data));
   final result = await showModalBottomSheet<String>(
@@ -595,6 +607,14 @@ Future<void> editTemplate(BuildContext context, WidgetRef ref, String org, Works
         TextField(controller: name, decoration: const InputDecoration(labelText: 'Name')),
         const SizedBox(height: 12),
         TextField(controller: body, minLines: 3, maxLines: 8, decoration: const InputDecoration(labelText: 'Message')),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: body,
+          builder: (_, value, __) => MessageCounter(
+            template: value.text,
+            sample: sampleText(value.text, workspace.name),
+            onUsePlain: (plain) => replaceKeepingCursor(body, plain),
+          ),
+        ),
         const SizedBox(height: 8),
         PlaceholderChips(controller: body),
         const SizedBox(height: 16),

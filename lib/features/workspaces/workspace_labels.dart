@@ -90,6 +90,13 @@ String activityText(Map<String, dynamic> r) {
   return [r['by'] ?? 'Someone', action, what, if (name.isNotEmpty && r['kind'] != 'setting') name].join(' ');
 }
 
+/// [template] with an example member's name filled in, to count its length.
+String sampleText(String template, String organization) => template
+    .replaceAll('{first_name}', 'Ada')
+    .replaceAll('{name}', 'Ada Okafor')
+    .replaceAll('{organization}', organization)
+    .trim();
+
 /// {first_name}, {name}, {organization}: tapping one puts it where the cursor is.
 class PlaceholderChips extends StatelessWidget {
   const PlaceholderChips({super.key, required this.controller, this.onChanged});

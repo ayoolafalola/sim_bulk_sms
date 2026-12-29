@@ -6,6 +6,7 @@ import '../../app/sending_providers.dart';
 import '../../app/settings_providers.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts/phone_contacts_service.dart';
+import '../campaigns/message_counter.dart';
 import '../common/page_layout.dart';
 import '../common/ui.dart';
 import '../contacts/import_phone_contacts_screen.dart' show filterPhoneContacts;
@@ -143,25 +144,29 @@ class _NewMessageScreenState extends ConsumerState<NewMessageScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('New message')),
       body: FormPage(
-        action: Row(children: [
-          Expanded(
-            child: TextField(
-              controller: _body,
-              minLines: 1,
-              maxLines: 5,
-              textCapitalization: TextCapitalization.sentences,
-              decoration: InputDecoration(
-                  hintText: !isDefault && fromNumber ? 'Text from your Contacts++ number' : 'Text message'),
-              onChanged: (_) => setState(() {}),
+        action: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Expanded(
+              child: TextField(
+                controller: _body,
+                minLines: 1,
+                maxLines: 5,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: InputDecoration(
+                    hintText: !isDefault && fromNumber ? 'Text from your Contacts++ number' : 'Text message'),
+                onChanged: (_) => setState(() {}),
+              ),
             ),
-          ),
-          const SizedBox(width: 8),
-          IconButton.filled(
-            tooltip: 'Send',
-            style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
-            onPressed: _picked.isEmpty || _body.text.trim().isEmpty || _sending ? null : _send,
-            icon: const Icon(Icons.send),
-          ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              tooltip: 'Send',
+              style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
+              onPressed: _picked.isEmpty || _body.text.trim().isEmpty || _sending ? null : _send,
+              icon: const Icon(Icons.send),
+            ),
+          ]),
+          // When this isn't the messaging app, only the first person's text opens.
+          ReplyCounter(controller: _body, people: isDefault ? _picked.length : 1),
         ]),
         children: [
           if (_picked.isNotEmpty)

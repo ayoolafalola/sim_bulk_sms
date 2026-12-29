@@ -18,6 +18,7 @@ import '../common/linkified_text.dart';
 import '../contacts/contact_picker.dart';
 import '../common/ui.dart';
 import '../account/account_controller.dart';
+import '../campaigns/message_counter.dart';
 import '../chats/chat_feed.dart';
 import '../chats/chats_providers.dart';
 import '../chats/merged_inbox.dart';
@@ -846,33 +847,37 @@ class _ConversationScreenState extends ConsumerState<ConversationScreen> {
               top: false,
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _reply,
-                      minLines: 1,
-                      maxLines: 5,
-                      textCapitalization: TextCapitalization.sentences,
-                      decoration: InputDecoration(
-                        hintText: feed != null && _sendAs == MessageSource.chat
-                            ? 'Chat message'
-                            : fromNumber != null
-                                ? 'Text from your Contacts++ number'
-                                : 'Text message',
-                        border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: c.line)),
-                        enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: c.line)),
+                child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _reply,
+                        minLines: 1,
+                        maxLines: 5,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: InputDecoration(
+                          hintText: feed != null && _sendAs == MessageSource.chat
+                              ? 'Chat message'
+                              : fromNumber != null
+                                  ? 'Text from your Contacts++ number'
+                                  : 'Text message',
+                          border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: c.line)),
+                          enabledBorder: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(24), borderSide: BorderSide(color: c.line)),
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'Send',
-                    style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
-                    onPressed: _sending ? null : () => _send(address, _reply.text),
-                    icon: const Icon(Icons.send),
-                  ),
+                    const SizedBox(width: 8),
+                    IconButton.filled(
+                      tooltip: 'Send',
+                      style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
+                      onPressed: _sending ? null : () => _send(address, _reply.text),
+                      icon: const Icon(Icons.send),
+                    ),
+                  ]),
+                  // Chats aren't split into SMS.
+                  if (feed == null || _sendAs != MessageSource.chat) ReplyCounter(controller: _reply),
                 ]),
               ),
             ),

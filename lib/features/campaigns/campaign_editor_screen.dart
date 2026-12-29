@@ -352,11 +352,7 @@ class _CampaignEditorScreenState extends ConsumerState<CampaignEditorScreen> {
               plan: _plan,
               signature: _channel.usesSms ? signature : null,
               onUsePlain: (plain) {
-                final cursor = _template.selection;
-                _template.value = TextEditingValue(
-                  text: plain,
-                  selection: TextSelection.collapsed(offset: cursor.isValid ? cursor.end.clamp(0, plain.length) : plain.length),
-                );
+                replaceKeepingCursor(_template, plain);
                 setState(() {});
                 _changed();
               },

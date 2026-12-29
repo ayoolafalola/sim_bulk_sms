@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../campaigns/campaign_labels.dart';
+import '../campaigns/message_counter.dart';
 import '../organizations/organizations_controller.dart';
 import 'workspace_labels.dart';
 
@@ -22,6 +23,7 @@ class _WorkspaceThreadScreenState extends ConsumerState<WorkspaceThreadScreen> {
   Map<String, dynamic>? _thread;
   String? _error;
   bool _sending = false;
+  static const _maxReply = 1000;
 
   String get _cacheName => 'thread:${widget.threadId}';
 
@@ -152,21 +154,24 @@ class _WorkspaceThreadScreenState extends ConsumerState<WorkspaceThreadScreen> {
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
-              child: Row(children: [
-                Expanded(
-                  child: TextField(
-                    controller: _reply,
-                    minLines: 1,
-                    maxLines: 5,
-                    maxLength: 1000,
-                    decoration: const InputDecoration(hintText: 'Reply', counterText: ''),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _reply,
+                      minLines: 1,
+                      maxLines: 5,
+                      maxLength: _maxReply,
+                      decoration: const InputDecoration(hintText: 'Reply', counterText: ''),
+                    ),
                   ),
-                ),
-                IconButton(
-                  tooltip: 'Send reply',
-                  onPressed: _sending || t == null ? null : _send,
-                  icon: const Icon(Icons.send),
-                ),
+                  IconButton(
+                    tooltip: 'Send reply',
+                    onPressed: _sending || t == null ? null : _send,
+                    icon: const Icon(Icons.send),
+                  ),
+                ]),
+                ReplyCounter(controller: _reply, maxLength: _maxReply),
               ]),
             ),
           ),

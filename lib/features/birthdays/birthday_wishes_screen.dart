@@ -8,6 +8,7 @@ import '../../domain/models/birthday_settings.dart';
 import '../../domain/models/channels.dart';
 import '../../domain/models/pro.dart';
 import '../../core/templates/template_renderer.dart';
+import '../campaigns/message_counter.dart';
 import '../common/page_layout.dart';
 import '../common/ui.dart';
 import '../pro/pro_screen.dart';
@@ -193,6 +194,16 @@ class _BirthdayWishesScreenState extends ConsumerState<BirthdayWishesScreen> {
             _save(soon: true);
           },
         ),
+        if (s.channel.usesSms)
+          MessageCounter(
+            template: _template.text,
+            sample: sample,
+            signature: signature,
+            onUsePlain: (plain) {
+              setState(() => replaceKeepingCursor(_template, plain));
+              _save(soon: true);
+            },
+          ),
         const SizedBox(height: 8),
         Wrap(spacing: 8, runSpacing: 4, children: [
           for (final v in const ['first_name', 'name', 'company']) ActionChip(label: Text('{$v}'), onPressed: () => _insert(v)),

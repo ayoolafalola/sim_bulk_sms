@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../app/theme.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/device_time_zone.dart';
+import '../campaigns/message_counter.dart';
 import '../common/page_layout.dart';
 import '../common/ui.dart';
 import '../organizations/organizations_controller.dart';
@@ -419,6 +420,17 @@ class _WorkspaceCampaignScreenState extends ConsumerState<WorkspaceCampaignScree
               ),
               onChanged: (_) => _edited(),
             ),
+            if (_channel != 'email')
+              MessageCounter(
+                template: _template.text,
+                sample: sampleText(_template.text, w.name),
+                onUsePlain: locked
+                    ? null
+                    : (plain) {
+                        replaceKeepingCursor(_template, plain);
+                        _edited();
+                      },
+              ),
             const SizedBox(height: 8),
             PlaceholderChips(controller: _template, onChanged: _edited),
             const SizedBox(height: 16),

@@ -193,7 +193,33 @@ const renderTemplate = (template, person) => template
   .replace(/\{name\}/g, person.name || '')
   .replace(/\{company\}/g, person.organization || '')
   .trim();
-const segments = text => { const gsm = /^[\x20-\x7E\n\r£¥èéùìòÇØøÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉÄÖÑÜ§¿äöñüà€]*$/.test(text); const per = gsm ? 160 : 70; const multi = gsm ? 153 : 67; return text.length <= per ? 1 : Math.ceil(text.length / multi); };
+// SMS length, by the app's rules (sms_segment_estimator.dart). An estimate: the phone does the real split.
+const GSM = new Set('@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà');
+const GSM_TWO = new Set('\f^{}\\[~]|€'); // each takes the room of two
+const PLAIN = { '\u2018': "'", '\u2019': "'", '\u201A': "'", '\u2032': "'", '\u201C': '"', '\u201D': '"', '\u201E': '"', '\u2033': '"', '\u2013': '-', '\u2014': '-', '\u2212': '-', '\u2026': '...', '\u00A0': ' ', '\u202F': ' ' };
+const plainText = text => [...text].map(c => PLAIN[c] ?? c).join('');
+const smsCount = text => {
+  const chars = [...text], special = [...new Set(chars.filter(c => !GSM.has(c) && !GSM_TWO.has(c)))];
+  const units = special.length ? text.length : chars.reduce((n, c) => n + (GSM_TWO.has(c) ? 2 : 1), 0);
+  const [one, more] = special.length ? [70, 67] : [160, 153];
+  const parts = units === 0 ? 0 : units <= one ? 1 : Math.ceil(units / more), per = parts > 1 ? more : one;
+  return { units, parts, per, left: per * parts - units, special };
+};
+/** The live "45 characters · 1 SMS · 115 left" for a message box. `text` is what goes out (names filled in). */
+const drawLength = (el, box, text = box.value, sms = true) => {
+  const body = text.trim(), n = smsCount(body), max = box.maxLength;
+  if (!sms || !body) { el.innerHTML = ''; return; }
+  const about = body !== box.value.trim() ? 'About ' : '';
+  const names = n.special.slice(0, 3).map(c => (c === '\u00A0' || c === '\u202F' ? 'non-breaking space' : c)).join(' ') + (n.special.length > 3 ? ' …' : '');
+  const near = max > 0 && box.value.length >= max * 0.9 ? ` · ${box.value.length} of ${max} characters allowed` : '';
+  const fixable = !box.matches(':disabled') && plainText(box.value) !== box.value;
+  el.innerHTML = html`${about}${n.units} ${n.units === 1 ? 'character' : 'characters'} · ${n.parts} SMS · ${n.left} left${near}${n.special.length
+    ? html`<br>${names} ${n.special.length === 1 ? 'makes' : 'make'} this ${n.per} per SMS${fixable ? html` · <button type="button" class="textlink" data-plain>Use plain characters</button>` : ''}` : ''}`.s;
+  const fix = el.querySelector('[data-plain]');
+  if (fix) fix.onclick = () => { box.value = plainText(box.value); box.dispatchEvent(new Event('input', { bubbles: true })); box.focus(); };
+};
+/** Example names filled in, for a workspace's message. */
+const wsSample = (body, org) => body.replace(/\{first_name\}/g, 'Ada').replace(/\{name\}/g, 'Ada Obi').replace(/\{organization\}/g, () => org).trim();
 
 // ---------- views ----------
 function viewWelcome() {
@@ -238,7 +264,7 @@ async function viewSend(query) {
       <p class="small muted" data-recipients>No one yet.</p>
       <label for="body">Message</label>
       <textarea id="body" placeholder="Hi {first_name}, …">${query.get('body') || ''}</textarea>
-      <div class="row small muted"><span data-length>0 characters</span><span>· Placeholders: {first_name} {name} {company}</span></div>
+      <div class="row small muted"><span data-length></span><span>· Placeholders: {first_name} {name} {company}</span></div>
       <label for="name">Name for this send <span class="muted small">(optional)</span></label>
       <input id="name" maxlength="120" placeholder="Choir reminder">
       <div class="row">
@@ -268,7 +294,7 @@ async function viewSend(query) {
   const update = () => {
     const list = recipients(), body = $('#body').value;
     $('[data-recipients]').textContent = list.length ? `${list.length} ${list.length === 1 ? 'person' : 'people'}` : 'No one yet.';
-    $('[data-length]').textContent = `${body.length} characters · ${segments(renderTemplate(body, { name: 'Sample Name' }) || ' ')} SMS part(s)`;
+    drawLength($('[data-length]'), $('#body'), renderTemplate(body, { name: 'Sample Name' }));
     const sample = list[0] || { name: 'Ada Obi' };
     $('[data-preview]').textContent = body ? renderTemplate(body, sample) : 'Write a message to see what people get.';
   };
@@ -706,7 +732,7 @@ async function viewCampaign(key, query) {
   };
   const update = () => {
     const body = $('#body').value, list = recipients();
-    $('[data-length]').textContent = `${body.length} characters · ${segments(renderTemplate(body, { name: 'Sample Name' }) || ' ')} SMS part(s)`;
+    drawLength($('[data-length]'), $('#body'), renderTemplate(body, { name: 'Sample Name' }));
     $('[data-count-people]').textContent = `· ${list.length} ${list.length === 1 ? 'person' : 'people'}`;
     $('[data-picked]').textContent = chosenPeople.size ? `· ${chosenPeople.size} picked` : '';
     const sample = list[0] || { name: 'Ada Obi' };
@@ -1530,9 +1556,9 @@ async function viewWsCampaign(id, key, query) {
   };
   const update = () => {
     const body = $('#body').value;
-    $('[data-length]').textContent = `${body.length} characters · ${segments(body || ' ')} SMS part(s)`;
+    drawLength($('[data-length]'), $('#body'), wsSample(body, w.name), channel !== 'email');
     $('[data-preview]').textContent = body
-      ? body.replace(/\{first_name\}/g, 'Ada').replace(/\{name\}/g, 'Ada Obi').replace(/\{organization\}/g, w.name).trim()
+      ? wsSample(body, w.name)
       : 'Write a message to see what people get.';
     const picked = $('[data-picked]'); if (picked) picked.textContent = people.size ? `· ${people.size} picked` : '';
   };
@@ -1582,7 +1608,7 @@ async function viewWsCampaign(id, key, query) {
     $('#body').value = t.data.body || ''; ev.target.value = ''; update();
   });
   form.querySelectorAll('[data-channel]').forEach(b => b.addEventListener('click', () => {
-    channel = b.dataset.channel; form.querySelectorAll('[data-channel]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    channel = b.dataset.channel; form.querySelectorAll('[data-channel]').forEach(x => x.setAttribute('aria-pressed', String(x === b))); update();
   }));
   form.querySelectorAll('[data-when]').forEach(b => b.addEventListener('click', () => {
     mode = b.dataset.when;
@@ -1744,10 +1770,13 @@ async function viewWsTemplate(id, key) {
     <fieldset ${w.enabled ? '' : 'disabled'} style="border:0;padding:0;margin:0"><div class="card">
       <label for="tname">Name</label><input id="tname" maxlength="120" value="${t?.data?.name || ''}" placeholder="Service reminder">
       <label for="tbody">Message</label><textarea id="tbody" placeholder="Hi {first_name}, …">${t?.data?.body || ''}</textarea>
+      <p class="small muted" data-length></p>
       <p class="small muted">Placeholders: {first_name} {name} {organization}</p></div></fieldset>
     <div class="row">${w.enabled ? html`<button class="btn" data-save>✓ Save</button>` : ''}
       ${!isNew && w.enabled ? html`${can(w, 'campaigns') ? html`<a class="btn secondary" href="${wsPath(id, '/campaigns/new')}" data-link>✉ New campaign</a>` : ''}<button class="btn danger" data-del>✕ Delete</button>` : ''}
       <a class="btn secondary" href="${wsPath(id, '/templates')}" data-link>Cancel</a></div>`);
+  const count = () => drawLength($('[data-length]'), $('#tbody'), wsSample($('#tbody').value, w.name));
+  $('#tbody').addEventListener('input', count); count();
   $('[data-save]')?.addEventListener('click', async ev => {
     const name = $('#tname').value.trim(), body = $('#tbody').value.trim();
     if (!name) return toast('Give the template a name.');
@@ -1802,6 +1831,7 @@ async function viewWsThread(id, thread) {
   render(html`<p><a href="${wsPath(id, '/inbox')}" data-link>‹ Inbox</a></p><p class="small muted">${w.name}</p><h1 data-title>${known?.name || known?.phone || 'Conversation'}</h1>
     <div class="card chat"><div class="msgs" data-msgs><p class="loading">Loading…</p></div>
     <form class="row" data-form style="margin-top:12px"><textarea class="grow" id="reply" rows="1" maxlength="1000" style="min-height:44px" placeholder="Answer by text" aria-label="Answer"></textarea><button class="btn">➤ Send</button></form>
+    <p class="small muted" data-length></p>
     <p class="small muted">Goes as a text from ${w.name}'s linked phone.</p></div>`);
   let messages = [], pending = [], timer;
   const STATUS = { queued: 'Waiting for the phone', claimed: 'On the phone', sent: 'Sent', delivered: 'Delivered', failed: 'Not sent', received: '' };
@@ -1826,15 +1856,17 @@ async function viewWsThread(id, thread) {
   catch (e) { $('[data-msgs]').innerHTML = html`<p class="muted">${e.status === 404 ? 'This conversation isn’t here any more.' : e.message}</p>`.s; return; }
   const path = location.pathname;
   timer = setInterval(() => { if (location.pathname !== path) return clearInterval(timer); if (!document.hidden) load().catch(() => {}); }, 10000);
+  const count = () => { const el = $('[data-length]'), box = $('#reply'); if (el && box) drawLength(el, box); };
+  $('#reply').addEventListener('input', count); count();
   const send = async () => {
     const body = $('#reply').value.trim(); if (!body) return;
     const p = { body, direction: 'out', at: new Date().toISOString(), pending: true, by: me()?.display_name };
-    pending.push(p); $('#reply').value = ''; draw();
+    pending.push(p); $('#reply').value = ''; count(); draw();
     try {
       await wsApi(id, `/inbox/${thread}`, { method: 'POST', body: { body } });
       pending = pending.filter(x => x !== p);
       await load().catch(() => {});
-    } catch (e) { p.pending = false; p.failed = true; draw(); toast(e.message); $('#reply').value ||= body; }
+    } catch (e) { p.pending = false; p.failed = true; draw(); toast(e.message); const box = $('#reply'); if (box) { box.value ||= body; count(); } }
   };
   $('[data-form]').addEventListener('submit', ev => { ev.preventDefault(); send(); });
   $('#reply').addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); send(); } });
@@ -1892,11 +1924,14 @@ async function viewWsSettings(id) {
       <fieldset ${w.enabled ? '' : 'disabled'} style="border:0;padding:0;margin:0">
       <label class="check"><input type="checkbox" id="benabled" ${bday.enabled ? 'checked' : ''}> <span>Wish members happy birthday on the day, when they share their birthday with ${w.name}</span></label>
       <label for="bbody">Message</label><textarea id="bbody" style="min-height:80px">${bday.template || ''}</textarea>
+      <p class="small muted" data-length></p>
       <p class="small muted">Placeholders: {first_name} {name} {organization}</p>
       <label for="bhour">Time of day <span class="muted small">(Lagos time, WAT)</span></label><select id="bhour">${Array.from({ length: 24 }, (_, h) => html`<option value="${h}" ${Number(bday.hour ?? 9) === h ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`)}</select>
       <p><button class="btn" data-bsave>✓ Save birthday wishes</button></p></fieldset>
     </div>
     <p><a class="btn secondary" href="${wsPath(id)}" data-link>‹ Back to the workspace</a></p>`);
+  const count = () => drawLength($('[data-length]'), $('#bbody'), wsSample($('#bbody').value, w.name));
+  $('#bbody').addEventListener('input', count); count();
   view().querySelectorAll('[data-set]').forEach(box => box.addEventListener('change', async () => {
     const field = box.dataset.set, value = box.checked;
     if (field === 'enabled' && !value && !confirm(`Turn off ${w.name}'s shared workspace? Scheduled campaigns stop until it's on again.`)) { box.checked = true; return; }
