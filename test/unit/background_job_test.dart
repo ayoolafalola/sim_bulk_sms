@@ -48,6 +48,9 @@ class FakeSms implements SmsCapabilityService {
 }
 
 class FakeHost implements BackgroundHost {
+  int checks = 0;
+  @override
+  Future<int> checksAsked() async => checks;
   final queue = <BackgroundJobRequest>[];
   final results = <String>[];
   final progressLog = <String>[];

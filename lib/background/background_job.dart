@@ -24,7 +24,7 @@ const deliveryWait = Duration(minutes: 2);
 class BackgroundJob {
   BackgroundJob({
     required this.host, required this.sms, required this.orchestrator, required this.runner,
-    required this.campaigns, required this.schedules, this.birthdays, this.reportRelay, this.claimRelay,
+    required this.campaigns, required this.schedules, this.birthdays, this.reportRelay, this.claimRelay, this.claimPriority,
     this.shareReplies, this.repliesEvery = const Duration(minutes: 1),
     DateTime Function()? clock, Future<void> Function(Duration)? sleep,
     this.pollEvery = const Duration(seconds: 2), this.waitForCallbacks = deliveryWait,
@@ -48,6 +48,12 @@ class BackgroundJob {
   /// Checked on every wake-up, so a missed or late push only delays them.
   /// Null where not wired up (some tests).
   final Future<List<int>> Function()? claimRelay;
+  /// Claims only the texts that can't wait behind others (sign-in codes and
+  /// urgent texts), in the middle of a send: when a push came in, and every
+  /// [priorityEvery] in case one was missed.
+  /// Null where not wired up (some tests).
+  final Future<void> Function()? claimPriority;
+  static const priorityEvery = Duration(minutes: 1);
   /// Shares replies to organisations' (and Contacts++'s own) texts, so a STOP
   /// arrives with the app closed. An incoming text wakes the service for it;
   /// during a long send it is repeated every [repliesEvery].
@@ -55,6 +61,12 @@ class BackgroundJob {
   final Future<void> Function()? shareReplies;
   final Duration pollEvery, waitForCallbacks, progressEvery, repliesEvery;
   bool _sharing = false;
+  Future<void>? _claiming;
+  Future<void> _reports = Future<void>.value();
+  int? _checksSeen;
+  DateTime? _priorityClaimedAt;
+  /// Priority campaigns sent whose results Contacts++ hasn't all been told of.
+  final _unreported = <int>{};
   final DateTime Function() _clock;
   final Future<void> Function(Duration) _sleep;
 
@@ -62,6 +74,7 @@ class BackgroundJob {
     // Pause on the notification: the same request as the app's Pause button.
     // The sender checks it before each message, so it stops after the current one.
     host.onPause = campaigns.requestPause;
+    if (claimPriority != null) orchestrator.priorityDue = _priorityDue;
     final replies = shareReplies == null ? null : Timer.periodic(repliesEvery, (_) => _shareReplies());
     try {
       await _work();
@@ -168,9 +181,70 @@ class BackgroundJob {
     }
   }
 
+  /// The priority campaigns to send now. Never waits for the network: new
+  /// texts are claimed, and results told, while the campaign goes on.
+  Future<List<int>> _priorityDue() async {
+    if (_claiming == null) {
+      final asked = await host.checksAsked();
+      final now = _clock(), last = _priorityClaimedAt;
+      if (asked != _checksSeen || last == null || now.difference(last) >= priorityEvery) {
+        _checksSeen = asked;
+        _priorityClaimedAt = now;
+        _claiming = _claimPriority();
+      }
+    }
+    if (_unreported.isNotEmpty) {
+      for (final id in _unreported.toList()) {
+        final n = await campaigns.statusCounts(id);
+        if ((n[RecipientStatus.pending] ?? 0) + (n[RecipientStatus.submitted] ?? 0) == 0) _unreported.remove(id);
+      }
+      // Soon, so Contacts++ doesn't also send the code another way.
+      unawaited(_reportRelay());
+    }
+    final due = await campaigns.priorityDue();
+    _unreported.addAll(due);
+    return due;
+  }
+
+  Future<void> _claimPriority() async {
+    await Future<void>.value(); // so [_claiming] is set before this can end
+    try {
+      await claimPriority!();
+    } catch (_) {
+      // Offline or signed out: tried again in a minute.
+    } finally {
+      _claiming = null;
+    }
+  }
+
+  /// Sends what is due while no campaign is being sent.
+  Future<void> _sendPriority() async {
+    if (claimPriority == null || !await _canAuto()) return;
+    for (final id in await _priorityDue()) {
+      await orchestrator.runPriority(id);
+    }
+  }
+
   Future<void> _send(int campaignId, {int? subscriptionId}) async {
+    await _sendCampaign(campaignId, subscriptionId: subscriptionId);
+    if (claimPriority == null) return;
+    // Claimed near the end of it: these don't wait for the next wake-up.
+    await _claiming;
+    final late = await _canAuto() ? await campaigns.priorityDue() : const <int>[];
+    for (final id in late) {
+      _unreported.add(id);
+      await orchestrator.runPriority(id);
+    }
+  }
+
+  Future<void> _sendCampaign(int campaignId, {int? subscriptionId}) async {
     final c = await campaigns.get(campaignId);
     if (c == null) return;
+    // Its texts went in the middle of another campaign: only results are awaited.
+    if (c.status == CampaignStatus.running && await campaigns.isPriority(campaignId) &&
+        (await campaigns.pendingByChannel(campaignId)).sms == 0) {
+      return;
+    }
     // Already sent (asked for twice, e.g. by a push and a wake-up): nothing to do.
     if (_finished.contains(c.status)) return;
     final title = 'Sending ${c.name}';
@@ -208,7 +282,7 @@ class BackgroundJob {
     if (hit == null && (await campaigns.get(campaignId))?.status == CampaignStatus.running &&
         (await campaigns.pendingByChannel(campaignId)).sms > 0) {
       await campaigns.setStatus(campaignId, CampaignStatus.ready);
-      return _send(campaignId, subscriptionId: subscriptionId);
+      return _sendCampaign(campaignId, subscriptionId: subscriptionId);
     }
     // The SIM's own notice said it already, or this campaign was already waiting
     // for a SIM: not again for each text that joins it.
@@ -237,17 +311,19 @@ class BackgroundJob {
 
   /// Never stops sending: an unreported result goes back on the next try
   /// (next send, push, or opening the app).
-  Future<void> _reportRelay() async {
-    try {
-      await reportRelay?.call();
-    } catch (_) {}
-  }
+  /// One at a time, so no result is told twice.
+  Future<void> _reportRelay() => _reports = _reports.then((_) async {
+        try {
+          await reportRelay?.call();
+        } catch (_) {}
+      });
 
   /// Until every message has a sent/failed result and (if the carrier sends
   /// them) delivery reports, or [waitForCallbacks] has passed.
   Future<void> _awaitCallbacks(int campaignId) async {
     final deadline = _clock().add(waitForCallbacks);
     while (true) {
+      await _sendPriority();
       // Texts only: emails get no delivery reports.
       final n = await campaigns.statusCounts(campaignId, channel: MessageChannel.sms);
       final waiting = (n[RecipientStatus.submitted] ?? 0) + (n[RecipientStatus.sent] ?? 0);

@@ -1,5 +1,6 @@
 import 'package:sqflite/sqflite.dart';
 
+import '../../data/repositories/attempt_repository.dart';
 import '../../data/repositories/campaign_repository.dart';
 import '../../domain/services/campaign_planner.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
@@ -11,8 +12,9 @@ import '../sms_sending/sim_health.dart';
 
 /// Talks to Contacts++ for the phone relay. Abstract for tests.
 abstract interface class RelayTransport {
-  /// Claims the texts waiting for this phone.
-  Future<List<RelayBatch>> claim();
+  /// Claims the texts waiting for this phone; with [priorityOnly], only the
+  /// ones that can't wait behind others.
+  Future<List<RelayBatch>> claim({bool priorityOnly = false});
   Future<void> report(List<Map<String, dynamic>> results);
 
   /// Asks before texts that didn't go are sent again by hand, so Contacts++
@@ -45,6 +47,7 @@ class RelayBatch {
       this.source = 'web',
       this.signature = true,
       this.sim,
+      this.priority = false,
       this.organization});
   final String id, source;
   final String? name;
@@ -56,6 +59,9 @@ class RelayBatch {
   /// its business phone), which go without the free app's signature.
   /// Organisations' texts go without the signature too.
   final bool signature;
+
+  /// Contacts++'s own sign-in codes and urgent texts.
+  final bool priority;
   final List<RelayJob> jobs;
 
   /// Set when the texts are an organisation's, sent from this phone because
@@ -83,13 +89,14 @@ class ContactsRelayTransport implements RelayTransport {
   final ContactsPlusAuth _auth;
 
   @override
-  Future<List<RelayBatch>> claim() async {
+  Future<List<RelayBatch>> claim({bool priorityOnly = false}) async {
     final token = await _auth.accessToken();
     if (token == null) return const [];
     // "redelivery": claims of ours that never reported come back too (claim
     // below skips the ones this phone already holds).
     final data =
-        (await _auth.api.post('/messages-plus/relay/claim', const {'redelivery': true}, token: token))['data'] as Map;
+        (await _auth.api.post('/messages-plus/relay/claim', {'redelivery': true, if (priorityOnly) 'priority_only': true},
+            token: token))['data'] as Map;
     return [
       for (final b in (data['batches'] as List).cast<Map>())
         RelayBatch(
@@ -97,6 +104,7 @@ class ContactsRelayTransport implements RelayTransport {
           name: b['name'] as String?,
           source: '${b['source'] ?? 'web'}',
           signature: b['signature'] != false,
+          priority: b['priority'] == true,
           sim: switch (b['sim']) { final String s when s.isNotEmpty => s, _ => null },
           organization: switch (b['organization']) {
             final Map o when o['id'] != null => RelayOrganization(id: '${o['id']}', name: '${o['name'] ?? ''}'),
@@ -154,10 +162,10 @@ class RelayRunner {
 
   /// Claims waiting texts and makes campaigns of them. Returns the new
   /// campaign ids (ready to send).
-  Future<List<int>> claim() async {
+  Future<List<int>> claim({bool priorityOnly = false}) async {
     final List<RelayBatch> batches;
     try {
-      batches = await transport.claim();
+      batches = await transport.claim(priorityOnly: priorityOnly);
     } on ContactsPlusException {
       return const [];
     }
@@ -208,7 +216,9 @@ class RelayRunner {
       ];
       // Contacts++ queues its texts one at a time: the day's texts of one
       // kind go into one campaign instead of a campaign each.
-      final today = await _todays(name, signatureOff: !batch.signature, sim: batch.sim);
+      final priority =
+          !batch.signature && (batch.priority || AttemptRepository.urgentCampaigns.contains(name));
+      final today = await _todays(name, signatureOff: !batch.signature, sim: batch.sim, priority: priority);
       final int id;
       final List<int> rowIds;
       if (today != null) {
@@ -217,6 +227,7 @@ class RelayRunner {
       } else {
         id = await campaigns.createDraft(name: name, template: keep.first.body, platform: _platform());
         if (!batch.signature) await campaigns.setSignatureOff(id);
+        if (priority) await campaigns.setPriority(id);
         if (batch.sim != null) await campaigns.setSimChoice(id, batch.sim);
         await campaigns.saveSnapshot(id, recipients);
         // saveSnapshot keeps the order.
@@ -260,16 +271,17 @@ class RelayRunner {
 
   /// Today's campaign of relayed texts with this name and SIM choice, if it
   /// can still take more: not cancelled, and not waiting for your taps.
-  Future<({int id, bool running})?> _todays(String name, {required bool signatureOff, String? sim}) async {
+  Future<({int id, bool running})?> _todays(String name, 
+      {required bool signatureOff, String? sim, required bool priority}) async {
     final now = DateTime.now();
     final startOfDay = DateTime(now.year, now.month, now.day).toUtc().toIso8601String();
     final rows = await db.rawQuery('''
       SELECT c.id, c.status FROM campaigns c
-      WHERE c.name = ? AND c.signature_off = ? AND c.sim_choice IS ? AND c.schedule_id IS NULL AND c.created_at >= ?
+      WHERE c.name = ? AND c.signature_off = ? AND c.sim_choice IS ? AND c.priority = ? AND c.schedule_id IS NULL AND c.created_at >= ?
         AND c.status NOT IN ('draft', 'cancelled', 'awaiting_user_action')
         AND EXISTS (SELECT 1 FROM campaign_recipients r JOIN relay_links l ON l.campaign_recipient_id = r.id
           WHERE r.campaign_id = c.id)
-      ORDER BY c.id DESC LIMIT 1''', [name, signatureOff ? 1 : 0, sim, startOfDay]);
+      ORDER BY c.id DESC LIMIT 1''', [name, signatureOff ? 1 : 0, sim, priority ? 1 : 0, startOfDay]);
     if (rows.isEmpty) return null;
     return (id: rows.first['id'] as int, running: rows.first['status'] == 'running');
   }

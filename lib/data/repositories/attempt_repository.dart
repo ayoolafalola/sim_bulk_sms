@@ -247,7 +247,7 @@ class AttemptRepository {
   }
 
   /// Texts a SIM refused wait for it to work again instead of staying failed.
-  /// Left as they are: sign-in codes (no use later), texts tried 3 times
+  /// Left as they are: priority texts (they go another way), texts tried 3 times
   /// already, and those Contacts++ was told of (it decides about them).
   /// A campaign that had finished without them waits until [until].
   Future<void> holdRefused(List<int> attemptIds, {required DateTime until}) => _db.transaction((txn) async {
@@ -258,7 +258,7 @@ class AttemptRepository {
             JOIN campaigns c ON c.id = r.campaign_id
             WHERE a.id = ? AND a.attempt_number = r.attempt_count AND r.status = 'failed' AND r.attempt_count < 3
               AND c.status <> 'cancelled'
-              AND NOT (c.signature_off = 1 AND c.name IN (${urgentCampaigns.map((n) => "'$n'").join(', ')}))
+              AND c.priority = 0
               AND NOT EXISTS (SELECT 1 FROM relay_links l WHERE l.campaign_recipient_id = r.id AND l.reported <> 'claimed')''',
               [id]);
           if (rows.isEmpty) continue;
@@ -279,7 +279,8 @@ class AttemptRepository {
       "UPDATE campaigns SET resume_at = ?, updated_at = ? WHERE status = 'paused' AND paused_reason = 'sim_refusing'",
       [DateTime.fromMillisecondsSinceEpoch(now.millisecondsSinceEpoch, isUtc: true).toIso8601String(), _now()]);
 
-  /// Contacts++'s own sign-in codes: they can't wait for a SIM or a limit.
+  /// Contacts++'s own sign-in codes, by name: a server that doesn't mark
+  /// priority texts yet still names these.
   static const urgentCampaigns = {'API · Sign-in codes', 'API · Support sign-in codes'};
 
   /// Gives up on a campaign's waiting texts, saying why, so whoever asked for

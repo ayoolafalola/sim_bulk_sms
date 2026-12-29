@@ -14,7 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 class _Transport implements RelayTransport {
   Map<String, String?>? answers;
   @override
-  Future<List<RelayBatch>> claim() async => const [
+  Future<List<RelayBatch>> claim({bool priorityOnly = false}) async => const [
         RelayBatch(id: 'b1', name: 'App texts', source: 'api', jobs: [
           RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi', name: 'Bola'),
         ]),

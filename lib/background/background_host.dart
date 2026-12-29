@@ -12,6 +12,9 @@ class BackgroundJobRequest {
 abstract class BackgroundHost {
   /// Next queued request, or null when the queue is empty.
   Future<BackgroundJobRequest?> takeJob();
+  /// How many checks have been asked for so far (a push or wake-up during a
+  /// send): when it grows, there may be new texts to claim.
+  Future<int> checksAsked();
   /// [campaignId]: set while that campaign's texts are going out, so the
   /// notification offers Pause.
   Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId});
@@ -48,6 +51,9 @@ class NativeBackgroundHost implements BackgroundHost {
         ? const BackgroundJobRequest.check()
         : BackgroundJobRequest.send(id, subscriptionId: m['subscriptionId'] as int?);
   }
+
+  @override
+  Future<int> checksAsked() async => await _ch.invokeMethod<int>('checksAsked') ?? 0;
 
   @override
   Future<void> progress({required String title, String? text, int done = 0, int total = 0, int? campaignId}) =>

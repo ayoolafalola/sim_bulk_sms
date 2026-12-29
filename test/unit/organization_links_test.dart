@@ -277,7 +277,7 @@ class _Relay implements RelayTransport {
   Future<Map<String, String?>> takeBack(List<String> jobIds) async => {for (final id in jobIds) id: null};
   List<RelayBatch> waiting = [];
   @override
-  Future<List<RelayBatch>> claim() async {
+  Future<List<RelayBatch>> claim({bool priorityOnly = false}) async {
     final out = waiting;
     waiting = [];
     return out;

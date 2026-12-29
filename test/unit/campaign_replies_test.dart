@@ -17,7 +17,7 @@ class _Transport implements RelayTransport {
   List<RelayBatch> waiting = [];
   final reports = <Map<String, dynamic>>[];
   @override
-  Future<List<RelayBatch>> claim() async => waiting;
+  Future<List<RelayBatch>> claim({bool priorityOnly = false}) async => waiting;
   @override
   Future<void> report(List<Map<String, dynamic>> results) async => reports.addAll(results);
   @override

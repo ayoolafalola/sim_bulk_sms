@@ -534,7 +534,7 @@ class _CampaignDetailScreenState extends ConsumerState<CampaignDetailScreen> {
 
   /// "Takes about 23 min. With your hourly limit it finishes around 16:40."
   Future<String> _timingText(int messages, {List<int?> slots = const [null]}) async {
-    final cfg = (await ref.read(settingsRepositoryProvider).load()).together(slots);
+    final cfg = (await ref.read(settingsRepositoryProvider).load()).together(slots).ordinary;
     final now = DateTime.now();
     final sent = await ref
         .read(attemptRepositoryProvider)

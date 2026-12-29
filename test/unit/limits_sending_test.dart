@@ -102,6 +102,9 @@ class FakeIphone extends FakeSms {
 }
 
 class FakeHost implements BackgroundHost {
+  int checks = 0;
+  @override
+  Future<int> checksAsked() async => checks;
   final queue = <BackgroundJobRequest>[];
   final results = <String>[];
   final wakes = <DateTime?>[];
@@ -244,6 +247,76 @@ void main() {
     expect(await campaigns.nextResume(), isNotNull);
     expect(await campaigns.dueResumes(DateTime.now()), isEmpty);
     expect(await campaigns.dueResumes(c.resumeAt!), [id]);
+  });
+
+  /// A sign-in code Contacts++ handed over.
+  Future<int> code(String to) async {
+    final id = await campaigns.createDraft(name: 'API · Sign-in codes', template: 'Code', platform: 'android');
+    await campaigns.setSignatureOff(id);
+    await campaigns.setPriority(id);
+    await campaigns.saveSnapshot(id, [SnapshotRecipient(name: to, phoneE164: to, renderedMessage: 'Code')]);
+    return id;
+  }
+
+  test('campaigns stop before the part of the limit kept for sign-in codes, which still go', () async {
+    await settings.save(const SendSettings(delaySeconds: 1, hourlyLimit: 4, dailyLimit: 0, hourlyKeep: 2));
+    expect((await settings.load()).hourlyKeep, 2);
+    final id = await campaign(5);
+    expect((await orchestrator().runAndroid(id))!.kind, LimitKind.hourly);
+    expect(sms.sentTo, hasLength(2));
+
+    await orchestrator().runAndroid(await code('+15550001'));
+    await orchestrator().runAndroid(await code('+15550002'));
+    expect(sms.sentTo.skip(2), ['+15550001', '+15550002']);
+
+    // The whole limit is used: it fails at once, so another way is tried.
+    final third = await code('+15550003');
+    expect(await orchestrator().runAndroid(third), isNull);
+    expect(sms.sentTo, hasLength(4));
+    expect((await db.query('campaign_recipients', where: 'campaign_id = ?', whereArgs: [third])).single['last_error_code'],
+        'cannot_send_now');
+  });
+
+  test('a code that arrives during a campaign goes before its next text, also a second one', () async {
+    await settings.save(const SendSettings(delaySeconds: 3, hourlyLimit: 0, dailyLimit: 0));
+    final id = await campaign(6);
+    final host = FakeHost()..queue.add(BackgroundJobRequest.send(id));
+    final schedules = ScheduleRepository(db);
+    final composer =
+        CampaignComposer(contacts: ContactRepository(db), groups: GroupRepository(db), campaigns: campaigns);
+    var claims = 0, reports = 0;
+    int? codes;
+    // A push comes in after the first and the third text.
+    final pushes = sms.events.listen((_) {
+      if (sms.sentTo.length == 1 || sms.sentTo.length == 3) host.checks++;
+    });
+    addTearDown(pushes.cancel);
+    await BackgroundJob(
+      host: host,
+      sms: sms,
+      orchestrator: orchestrator(),
+      campaigns: campaigns,
+      schedules: schedules,
+      runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
+      claimPriority: () async {
+        claims++;
+        if (claims == 2) codes = await code('+15550001');
+        if (claims == 3) {
+          await campaigns.appendRecipients(
+              codes!, [const SnapshotRecipient(name: 'B', phoneE164: '+15550002', renderedMessage: 'Code')]);
+        }
+      },
+      reportRelay: () async => reports++,
+      sleep: (_) async {},
+      waitForCallbacks: Duration.zero,
+    ).run();
+    expect(sms.sentTo, hasLength(8));
+    expect(sms.sentTo.indexOf('+15550001'), inInclusiveRange(1, 3));
+    expect(sms.sentTo.indexOf('+15550002'), inInclusiveRange(3, 6));
+    expect(sms.sentTo.toSet(), hasLength(8), reason: 'nobody twice');
+    expect((await campaigns.get(id))!.status, CampaignStatus.completed);
+    expect((await campaigns.get(codes!))!.status, CampaignStatus.completed);
+    expect(reports, greaterThan(1));
   });
 
   test('starting while at the limit waits and resumes by itself', () async {

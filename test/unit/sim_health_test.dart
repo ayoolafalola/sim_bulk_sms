@@ -253,6 +253,7 @@ void main() {
     final sent = phone.sent.length;
     final code = await campaign(1, name: 'API · Sign-in codes');
     await campaigns.setSignatureOff(code);
+    await campaigns.setPriority(code);
     await run(code);
     expect(phone.sent, hasLength(sent));
     expect((await campaigns.statusCounts(code))[RecipientStatus.failed], 1);

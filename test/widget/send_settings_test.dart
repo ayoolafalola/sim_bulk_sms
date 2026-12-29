@@ -122,6 +122,47 @@ void main() {
     return (db, SettingsRepository(db));
   }
 
+  testWidgets('Send settings: part of a limit is kept for codes, on a phone that sends them', (t) async {
+    final (db, settings) = await open(t, null, before: (settings) async {});
+    await t.tap(find.text('SIM 1 · MTN NG'));
+    await t.pumpAndSettle();
+    expect(find.text('Keep for sign-in codes and urgent texts'), findsNothing);
+    await t.tap(find.text('Done'));
+    await t.pumpAndSettle();
+
+    await t.runAsync(() => db.insert('campaigns', {
+          'name': 'API · Sign-in codes', 'message_template': 'x', 'status': 'completed', 'platform': 'android',
+          'priority': 1, 'created_at': '2026-12-29', 'updated_at': '2026-12-29',
+        }));
+    await t.pumpWidget(const SizedBox());
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        databaseProvider.overrideWithValue(db),
+        smsServiceProvider.overrideWithValue(
+            FakeSmsService(dualSim, sims: const [SimSubscription(id: 3, slotIndex: 0, carrier: 'MTN NG')])),
+        numberTextingProvider.overrideWith((ref) async => null),
+      ],
+      child: const MaterialApp(home: SendSettingsScreen()),
+    ));
+    Future<void> settle() async {
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await t.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    await settle();
+    await t.tap(find.text('SIM 1 · MTN NG'));
+    await settle();
+    expect(find.text('Nothing is kept: campaigns may use all 100.'), findsOneWidget);
+    await t.enterText(find.widgetWithText(TextField, 'Keep for sign-in codes and urgent texts').first, '10');
+    await settle();
+    expect(find.text('Campaigns stop at 90. The other 10 stay free for codes.'), findsOneWidget);
+    final saved = await t.runAsync(settings.load);
+    expect((saved!.forSlot(1).hourlyKeep, saved.forSlot(1).ordinary.hourlyLimit), (10, 90));
+    expect(find.textContaining('kept for sign-in codes: 10 an hour'), findsOneWidget);
+  });
+
   testWidgets('Send settings: a paused SIM says why and when it is tried again', (t) async {
     await open(t, null, before: (settings) async => settings.setSimHealth(
         '{"1":{"label":"SIM 1 · MTN NG","refused":5,"paused_at":"2026-12-27T08:00:00Z","retry_at":"2026-12-27T08:05:00Z","tries":0}}'));

@@ -148,6 +148,11 @@ class SendOrchestrator {
       ? null
       : SimHealth(settings: settings!, attempts: attempts, clock: _clock, onChange: onSimChange);
 
+  /// The priority campaigns with something to send now (set by the background
+  /// service). Asked before each text and every few seconds between texts;
+  /// what it names goes before the next text of the campaign being sent.
+  Future<List<int>> Function()? priorityDue;
+
   StreamSubscription<SmsEvent>? _sub;
   Future<void> _chain = Future<void>.value();
   bool _active = false;
@@ -198,8 +203,39 @@ class SendOrchestrator {
   /// without direct sending). Texts stay pending; the campaign then waits for you.
   Future<LimitHit?> runEmails(int campaignId) => _runAutomatic(campaignId, emailsOnly: true);
 
-  Future<LimitHit?> _runAutomatic(int campaignId, {int? subscriptionId, bool emailsOnly = false}) async {
-    if (_active) throw StateError('A campaign is already being sent.');
+  /// Sends a priority campaign's waiting texts, also in the middle of another
+  /// campaign ([pace]: that one's, so the SIMs keep their delays).
+  Future<void> runPriority(int campaignId, {SendPace? pace}) async {
+    try {
+      // Given more texts while the last ones waited for their results.
+      if ((await campaigns.get(campaignId))?.status == CampaignStatus.running) {
+        await campaigns.setStatus(campaignId, CampaignStatus.ready);
+      }
+      await _runAutomatic(campaignId, pace: pace);
+    } on SendBlockedException {
+      // The campaign being sent says so; these are tried again with the next text.
+    } on StateError {
+      // Cancelled meanwhile.
+    }
+  }
+
+  /// Waits [d] between texts, looking out for priority texts meanwhile.
+  Future<void> _rest(Duration d) async {
+    const slice = Duration(seconds: 2);
+    while (priorityDue != null && d > slice && !_stop) {
+      await _sleep(slice);
+      d -= slice;
+      await priorityDue!();
+    }
+    await _sleep(d);
+  }
+
+  /// With [pace], this runs inside another campaign's run: pausing or
+  /// stopping that one doesn't stop these texts.
+  Future<LimitHit?> _runAutomatic(int campaignId,
+      {int? subscriptionId, bool emailsOnly = false, SendPace? pace}) async {
+    final inside = pace != null;
+    if (_active && !inside) throw StateError('A campaign is already being sent.');
     final campaign = await campaigns.get(campaignId);
     if (campaign == null) throw StateError('Campaign not found.');
     final startable = {CampaignStatus.ready, CampaignStatus.paused, if (emailsOnly) CampaignStatus.awaitingUserAction};
@@ -232,15 +268,26 @@ class SendOrchestrator {
     final emailCfg = await settings?.loadEmail() ?? const EmailSettings();
     final signature = await _signature(campaignId);
     final pro = await settings?.loadPro() ?? const ProStatus();
-    _active = true;
-    _stop = false;
+    final priority = await campaigns.isPriority(campaignId);
+    if (!inside) {
+      _active = true;
+      _stop = false;
+    }
+    bool stopping() => _stop && !inside;
     var halted = false;
     LimitHit? hit;
     try {
       await attempts.markRunning(campaignId);
       var stoppedElsewhere = false;
-      final turns = _SimTurns(this, campaign, subscriptionId ?? campaign.subscriptionId);
-      while (!_stop) {
+      final turns = _SimTurns(this, campaign, subscriptionId ?? campaign.subscriptionId,
+          priority: priority, pace: pace ?? SendPace(_clock()));
+      while (!stopping()) {
+        // Sign-in codes and urgent texts go before this campaign's next one.
+        if (!priority && priorityDue != null) {
+          for (final id in await priorityDue!()) {
+            if (id != campaignId) await runPriority(id, pace: turns.pace);
+          }
+        }
         // Pause/cancel may come from another engine (the app screen while the
         // background service sends): the database status is the signal.
         final now = await campaigns.get(campaignId);
@@ -258,15 +305,15 @@ class SendOrchestrator {
           turn = await turns.next();
           hit = turn.hit;
         }
-        if (hit != null && !r.isEmail && await _isUrgent(campaignId, campaign.name)) {
-          // A sign-in code is no use later: whoever sent it tries another way now.
+        if (hit != null && !r.isEmail && priority) {
+          // A sign-in code or urgent text is no use later: whoever sent it tries another way now.
           await attempts.failPending(campaignId, 'cannot_send_now', 'No SIM could send it right away');
           hit = null;
           continue;
         }
         if (turn != null && turn.wait > Duration.zero) {
           turns.waited(turn.wait);
-          await _sleep(turn.wait);
+          await _rest(turn.wait);
           continue; // paused, cancelled or changed meanwhile: look again
         }
         if (hit != null) {
@@ -320,15 +367,15 @@ class SendOrchestrator {
         } else if (turn.trying) {
           await _awaitTry(sim?.slot, attemptId);
         }
-        if (!_stop) {
+        if (!stopping()) {
           final pause = await turns.pauseAfterSend();
           turns.waited(pause);
-          await _sleep(pause);
+          await _rest(pause);
         }
       }
       if (stoppedElsewhere) {
         // Paused or cancelled by the user, or waiting on a limit: leave that status.
-      } else if (_stop || halted) {
+      } else if (stopping() || halted) {
         final cur = await campaigns.get(campaignId);
         if (cur?.status == CampaignStatus.running) await campaigns.setStatus(campaignId, CampaignStatus.paused);
       } else if (emailsOnly && (await campaigns.pendingByChannel(campaignId)).sms > 0) {
@@ -337,7 +384,7 @@ class SendOrchestrator {
         await attempts.finalizeCampaign(campaignId); // stays running until in-flight callbacks arrive
       }
     } finally {
-      _active = false;
+      if (!inside) _active = false;
     }
     return hit;
   }
@@ -407,10 +454,6 @@ class SendOrchestrator {
         settings: SendSettings(hourlyLimit: cfg.hourlyLimit, dailyLimit: daily));
     return h == null ? null : LimitHit(h.kind, h.resumeAt, email: true);
   }
-
-  /// Contacts++'s own sign-in codes (its texts go without the signature).
-  Future<bool> _isUrgent(int campaignId, String name) async =>
-      AttemptRepository.urgentCampaigns.contains(name) && await campaigns.signatureOff(campaignId);
 
   /// After trying a paused SIM with one text: its result decides whether the
   /// rest follow. No answer in a minute: they wait for the next try.
@@ -640,22 +683,34 @@ class _SimTurn {
   final LimitHit? hit;
 }
 
+/// When each SIM, and the phone, may send its next text. Shared with priority
+/// texts sent in the middle of a campaign, so they keep the same delays.
+class SendPace {
+  SendPace(this.now);
+
+  /// Time as the delays see it: it moves on with each wait.
+  DateTime now;
+  final free = <int, DateTime>{};
+  DateTime? phoneFree;
+}
+
 /// Shares a campaign's texts between the SIMs that may send them, each with
 /// its own delay and limits, within the whole phone's. Read again before each
 /// text: a SIM turned off or a limit changed counts from the next one.
 class _SimTurns {
-  _SimTurns(this._o, this._campaign, this._picked);
+  _SimTurns(this._o, this._campaign, this._picked, {required this.priority, required this.pace});
   final SendOrchestrator _o;
   final Campaign _campaign;
   final int? _picked;
 
-  /// Time as the delays see it: it moves on with each wait.
-  late DateTime _now = _o._clock();
-  final _free = <int, DateTime>{};
-  DateTime? _phoneFree;
+  /// Priority texts may use the part of the limits kept for them.
+  final bool priority;
+  final SendPace pace;
   final _gone = <int>{};
   List<SimSubscription?> _sims = const [];
   SendSettings? _cfg;
+
+  SendSettings _mine(SendSettings s) => priority ? s : s.ordinary;
 
   static int _key(SimSubscription? s) => s?.slot ?? 0;
 
@@ -678,7 +733,7 @@ class _SimTurns {
     if (sims.isEmpty) return _SimTurn(hit: LimitHit(LimitKind.noSim, real.add(const Duration(hours: 1))));
     if (cfg == null) return _SimTurn(sim: sims.first);
     final since = real.subtract(const Duration(hours: 24));
-    if (checkLimits(sent: await _o.attempts.sendTimesSince(since), now: real, settings: cfg.phoneOnly) case final h?) {
+    if (checkLimits(sent: await _o.attempts.sendTimesSince(since), now: real, settings: _mine(cfg.phoneOnly)) case final h?) {
       return _SimTurn(hit: h);
     }
     final states = await _o._health!.load();
@@ -695,7 +750,7 @@ class _SimTurns {
         waitFor(LimitHit(LimitKind.simRefusing, state.retryAt!));
         continue;
       }
-      final own = cfg.forSlot(sim?.slot);
+      final own = _mine(cfg.forSlot(sim?.slot));
       final hit =
           checkLimits(sent: await _o.attempts.sendTimesSince(since, slot: sim?.slot), now: real, settings: own);
       if (hit != null) {
@@ -703,25 +758,25 @@ class _SimTurns {
         continue;
       }
       // Spread the first round, so the SIMs don't all send at the same moment.
-      final free = _free.putIfAbsent(_key(sim), () => _now.add(own.delay * i ~/ sims.length));
+      final free = pace.free.putIfAbsent(_key(sim), () => pace.now.add(own.delay * i ~/ sims.length));
       if (bestAt == null || free.isBefore(bestAt)) {
         bestAt = free;
         best = _SimTurn(sim: sim, trying: state.paused);
       }
     }
     if (best == null) return _SimTurn(hit: soonest);
-    final at = _phoneFree != null && _phoneFree!.isAfter(bestAt!) ? _phoneFree! : bestAt!;
-    final wait = at.difference(_now);
+    final at = pace.phoneFree != null && pace.phoneFree!.isAfter(bestAt!) ? pace.phoneFree! : bestAt!;
+    final wait = at.difference(pace.now);
     return wait > Duration.zero ? _SimTurn(sim: best.sim, wait: wait) : best;
   }
 
-  void waited(Duration d) => _now = _now.add(d);
+  void waited(Duration d) => pace.now = pace.now.add(d);
 
   void sent(SimSubscription? sim) {
     final cfg = _cfg;
     if (cfg == null) return;
-    _free[_key(sim)] = _now.add(cfg.forSlot(sim?.slot).delay);
-    _phoneFree = _now.add(Duration(seconds: cfg.phoneDelaySeconds));
+    pace.free[_key(sim)] = pace.now.add(cfg.forSlot(sim?.slot).delay);
+    pace.phoneFree = pace.now.add(Duration(seconds: cfg.phoneDelaySeconds));
   }
 
   /// The pause after a text, until the next SIM's turn.
@@ -729,11 +784,11 @@ class _SimTurns {
     if (_cfg == null) return _o.interval;
     final free = [
       for (final s in _sims)
-        if (!_gone.contains(_key(s))) _free[_key(s)] ?? _now
+        if (!_gone.contains(_key(s))) pace.free[_key(s)] ?? pace.now
     ]..sort();
     if (free.isEmpty) return Duration.zero;
-    final at = _phoneFree!.isAfter(free.first) ? _phoneFree! : free.first;
-    final d = at.difference(_now);
+    final at = pace.phoneFree!.isAfter(free.first) ? pace.phoneFree! : free.first;
+    final d = at.difference(pace.now);
     return d.isNegative ? Duration.zero : d;
   }
 

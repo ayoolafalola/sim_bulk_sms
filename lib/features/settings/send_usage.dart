@@ -51,6 +51,8 @@ class UsageLine extends ConsumerWidget {
     final scheme = Theme.of(context).colorScheme;
     final small = Theme.of(context).textTheme.bodySmall;
     final share = u.share, hit = u.hit;
+    // Room is left, but only the part kept for sign-in codes.
+    final campaigns = hit != null ? null : checkLimits(sent: sent, now: DateTime.now(), settings: settings.ordinary);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Text(u.text, style: small),
       if (share != null)
@@ -76,6 +78,13 @@ class UsageLine extends ConsumerWidget {
           child: Text('${limitLabel(hit.kind)} reached. Sending starts again at ${formatWhen(hit.resumeAt)}.',
               style: small?.copyWith(color: scheme.error)),
         ),
+      if (campaigns != null)
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+              'Campaigns wait until ${formatWhen(campaigns.resumeAt)}. What is left is kept for sign-in codes.',
+              style: small),
+        ),
     ]);
   }
 }
@@ -95,8 +104,13 @@ class UsageSummary extends ConsumerWidget {
     final lines = <(String, LimitHit?)>[];
     void add(String name, int? slot, SendSettings s) {
       final u = SendUsage.of(sent: times.sent[slot] ?? const [], settings: s, now: now);
+      final campaigns = u.hit != null
+          ? null
+          : checkLimits(sent: times.sent[slot] ?? const [], now: now, settings: s.ordinary);
       lines.add((
-        u.hit == null ? '$name: ${u.shortText}' : '$name: ${limitLabel(u.hit!.kind).toLowerCase()} reached, '
+        campaigns != null
+            ? '$name: ${u.shortText}, campaigns wait until ${formatWhen(campaigns.resumeAt, now: now)}'
+            : u.hit == null ? '$name: ${u.shortText}' : '$name: ${limitLabel(u.hit!.kind).toLowerCase()} reached, '
             'sends again at ${formatWhen(u.hit!.resumeAt, now: now)}',
         u.hit,
       ));

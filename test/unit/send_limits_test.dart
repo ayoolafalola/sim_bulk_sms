@@ -38,6 +38,17 @@ void main() {
     expect(messageToCount('Hi {first_name}', null), (text: 'Hi {first_name}', forName: null));
   });
 
+  test('part of a limit is kept for priority texts: per SIM, for the phone and together', () {
+    const s = SendSettings(hourlyLimit: 100, dailyLimit: 0, hourlyKeep: 10, dailyKeep: 30, phoneHourlyLimit: 150, phoneHourlyKeep: 20);
+    expect((s.ordinary.hourlyLimit, s.ordinary.dailyLimit), (90, 0), reason: 'no daily limit stays no limit');
+    expect(const SendSettings(hourlyLimit: 5, hourlyKeep: 9).ordinary.hourlyLimit, 1, reason: '0 would mean no limit');
+    expect(s.withSimRule(2, hourlyLimit: 40, hourlyKeep: 5).forSlot(2).ordinary.hourlyLimit, 35);
+    expect(s.phoneOnly.ordinary.hourlyLimit, 130);
+    final both = s.together([1, 2]);
+    expect((both.hourlyLimit, both.ordinary.hourlyLimit), (150, 130));
+    expect(s.withNumber('n').hourlyKeep, 10);
+  });
+
   group('checkLimits (rolling windows)', () {
     const s = SendSettings(hourlyLimit: 3, dailyLimit: 5);
     test('under both limits: allowed', () =>

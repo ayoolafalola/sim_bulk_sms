@@ -120,6 +120,7 @@ Future<void> backgroundMain() async {
         final r = relay();
         return {...await r.claim(), ...await r.unstarted()}.toList();
       },
+      claimPriority: () => relay().claim(priorityOnly: true),
     ).run();
   } catch (e, st) {
     debugPrint('Background sending failed: $e\n$st');

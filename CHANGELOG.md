@@ -200,6 +200,15 @@
   background (alarm wakes for it); iPhone/iPad get a reminder and the run opens ready, emails go by themselves.
   Schema v9 (`birthday_wishes`). Without Pro, the screen works but nothing is sent.
 
+## Sign-in codes before other texts, and part of each limit kept for them (457 tests; native code not yet built)
+- **Priority texts:** Contacts++'s own sign-in codes and urgent Safety texts ("priority" on the claimed batch; by name from an older server)
+  get campaigns of their own (schema v15, `campaigns.priority`). During a send they are claimed when a push comes in, and every minute, and
+  go before the campaign's next text with the same SIM delays (`SendOrchestrator.priorityDue`, `SendPace`). Also while waiting for
+  delivery reports.
+- **Kept for codes:** `hourlyKeep` and `dailyKeep` for each SIM and for the whole phone, in Send settings on a phone that has sent such a
+  text. Everything else stops that much earlier (`SendSettings.ordinary`); time estimates and the usage line say so. 0 until set.
+- With no room or no working SIM they fail at once, so Contacts++ can use another way.
+
 ## SIM switches, limits per SIM, and a SIM that refuses texts is paused (analyze clean, 444 tests; native code not yet built)
 - **Which SIMs may send:** Send settings has a switch for each SIM. Everything automatic (campaigns, web, API, organisations, retries)
   goes only from SIMs that are on, whatever the web or server asks for, and only those are reported to Contacts++. One chosen SIM

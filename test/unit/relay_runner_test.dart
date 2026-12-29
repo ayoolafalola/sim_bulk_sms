@@ -13,7 +13,7 @@ class _Transport implements RelayTransport {
   List<RelayBatch> waiting = [];
   final reports = <Map<String, dynamic>>[];
   @override
-  Future<List<RelayBatch>> claim() async {
+  Future<List<RelayBatch>> claim({bool priorityOnly = false}) async {
     final out = waiting;
     waiting = [];
     return out;
@@ -69,6 +69,24 @@ void main() {
     expect(transport.reports, [
       {'id': 'j2', 'status': 'opted_out', 'error_code': 'opted_out'},
     ]);
+  });
+
+  test('priority texts get a campaign of their own, also from a server that only names them', () async {
+    transport.waiting = [
+      const RelayBatch(id: 'b1', name: 'App texts', source: 'api', signature: false, priority: true,
+          jobs: [RelayJob(id: 'j1', to: '+2348031111111', body: 'Help')]),
+      const RelayBatch(id: 'b2', name: 'App texts', source: 'api', signature: false,
+          jobs: [RelayJob(id: 'j2', to: '+2348032222222', body: 'News')]),
+      const RelayBatch(id: 'b3', name: 'Sign-in codes', source: 'api', signature: false,
+          jobs: [RelayJob(id: 'j3', to: '+2348033333333', body: 'Code')]),
+      // A developer's batch with that name keeps its signature: not ours.
+      const RelayBatch(id: 'b4', name: 'Sign-in codes', source: 'api', priority: true,
+          jobs: [RelayJob(id: 'j4', to: '+2348034444444', body: 'Code')]),
+    ];
+    final ids = await runner.claim();
+    expect(ids, hasLength(4));
+    expect(await campaigns.priorityDue(), [ids[0], ids[2]]);
+    expect(await campaigns.hasPriority(), isTrue);
   });
 
   test('a text sent again by hand is asked for first, and its result is reported afresh', () async {

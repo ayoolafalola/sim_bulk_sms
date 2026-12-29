@@ -70,6 +70,8 @@ class SendService : Service() {
 
     private val main = Handler(Looper.getMainLooper())
     private val jobs = ConcurrentLinkedQueue<Map<String, Any?>>()
+    /** Checks asked for since the service started; Dart looks for sign-in codes mid-campaign when it grows. */
+    private var checksAsked = 0
     private var engine: FlutterEngine? = null
     private var sms: SmsBridge? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -121,6 +123,7 @@ class SendService : Service() {
             val sub = intent?.getIntExtra(EXTRA_SUB, -1) ?: -1
             mapOf("campaignId" to cid, "subscriptionId" to (if (sub >= 0) sub else null))
         } else {
+            checksAsked++
             mapOf("check" to true)
         })
         if (engine == null) startEngine()
@@ -195,6 +198,7 @@ class SendService : Service() {
             touch()
             when (call.method) {
                 "takeJob" -> result.success(jobs.poll())
+                "checksAsked" -> result.success(checksAsked)
                 "progress" -> {
                     lastTitle = call.argument<String>("title") ?: getString(R.string.app_name)
                     lastDone = call.argument<Int>("done") ?: 0

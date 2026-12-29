@@ -27,7 +27,18 @@ String limitsText(SendSettings s) => [
       if (s.delaySeconds > 0) '${s.delaySeconds} s apart',
       s.hourlyLimit > 0 ? '${s.hourlyLimit} an hour' : 'no hourly limit',
       s.dailyLimit > 0 ? '${s.dailyLimit} a day' : 'no daily limit',
+      if (keptText(s) case final kept?) kept,
     ].join(' · ');
+
+/// "kept for sign-in codes: 10 an hour, 30 a day"; null when nothing is.
+String? keptText(SendSettings s) {
+  final o = s.ordinary;
+  final kept = [
+    if (s.hourlyLimit > o.hourlyLimit) '${s.hourlyLimit - o.hourlyLimit} an hour',
+    if (s.dailyLimit > o.dailyLimit) '${s.dailyLimit - o.dailyLimit} a day',
+  ];
+  return kept.isEmpty ? null : 'kept for sign-in codes: ${kept.join(', ')}';
+}
 
 /// Which SIMs may send, each with its delay and limits, the whole phone's
 /// limits and the default country. Changes save immediately and apply to the
@@ -41,6 +52,10 @@ class SendSettingsScreen extends ConsumerStatefulWidget {
 
 class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
   SendSettings? _s;
+
+  /// Contacts++ sends its sign-in codes from this phone: part of each limit
+  /// can be kept for them.
+  bool _sendsCodes = false;
   Timer? _saveDebounce;
 
   /// SIMs in this phone; empty until known (or where they can't be listed).
@@ -74,11 +89,13 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
       }
     } catch (_) {/* no SIM list on this phone: the card explains */}
     final health = SimHealth.read(await _repo.simHealth());
+    final sendsCodes = await ref.read(campaignRepositoryProvider).hasPriority();
     if (!mounted) return;
     setState(() {
       _s = s;
       _subs = sims;
       _health = health;
+      _sendsCodes = sendsCodes;
     });
   }
 
@@ -117,8 +134,13 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
               const SizedBox(height: 12),
               LimitsEditor(
                 value: _s!.forSlot(sim.slot),
+                keepForCodes: _sendsCodes,
                 onChanged: (v) => _update(_s!.withSimRule(sim.slot,
-                    delaySeconds: v.delaySeconds, hourlyLimit: v.hourlyLimit, dailyLimit: v.dailyLimit)),
+                    delaySeconds: v.delaySeconds,
+                    hourlyLimit: v.hourlyLimit,
+                    dailyLimit: v.dailyLimit,
+                    hourlyKeep: v.hourlyKeep,
+                    dailyKeep: v.dailyKeep)),
               ),
               Align(
                 alignment: Alignment.centerRight,
@@ -252,7 +274,7 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
                       : 'This phone doesn\'t list its SIMs, so texts go from its default SIM.',
                   style: small),
               const SizedBox(height: 8),
-              LimitsEditor(value: s, onChanged: _update),
+              LimitsEditor(value: s, keepForCodes: _sendsCodes, onChanged: _update),
               UsageLine(slot: null, settings: s),
             ]),
           ),
@@ -357,9 +379,14 @@ class _SendSettingsScreenState extends ConsumerState<SendSettingsScreen> {
               LimitsEditor(
                 value: phone,
                 minDelay: 0,
+                keepForCodes: _sendsCodes,
                 delayTitle: 'Shortest gap between any two texts',
                 onChanged: (v) => _update(s.copyWith(
-                    phoneDelaySeconds: v.delaySeconds, phoneHourlyLimit: v.hourlyLimit, phoneDailyLimit: v.dailyLimit)),
+                    phoneDelaySeconds: v.delaySeconds,
+                    phoneHourlyLimit: v.hourlyLimit,
+                    phoneDailyLimit: v.dailyLimit,
+                    phoneHourlyKeep: v.hourlyKeep,
+                    phoneDailyKeep: v.dailyKeep)),
               ),
             ],
           ),
@@ -409,11 +436,15 @@ class LimitsEditor extends StatefulWidget {
       required this.value,
       required this.onChanged,
       this.minDelay = SendSettings.minDelay,
-      this.delayTitle = 'Delay between messages'});
+      this.delayTitle = 'Delay between messages',
+      this.keepForCodes = false});
   final SendSettings value;
   final ValueChanged<SendSettings> onChanged;
   final int minDelay;
   final String delayTitle;
+
+  /// Offers to keep part of each limit for sign-in codes.
+  final bool keepForCodes;
 
   @override
   State<LimitsEditor> createState() => _LimitsEditorState();
@@ -426,18 +457,26 @@ class _LimitsEditorState extends State<LimitsEditor> {
       TextEditingController(text: '${_v.hourlyLimit > 0 ? _v.hourlyLimit : SendSettings.defaultHourlyLimit}');
   late final _daily =
       TextEditingController(text: '${_v.dailyLimit > 0 ? _v.dailyLimit : SendSettings.defaultDailyLimit}');
+  late final _hourlyKeep = TextEditingController(text: '${_v.hourlyKeep}');
+  late final _dailyKeep = TextEditingController(text: '${_v.dailyKeep}');
 
   @override
   void dispose() {
     _hourly.dispose();
     _daily.dispose();
+    _hourlyKeep.dispose();
+    _dailyKeep.dispose();
     super.dispose();
   }
 
-  void _set({int? delay, int? hourly, int? daily}) {
+  void _set({int? delay, int? hourly, int? daily, int? hourlyKeep, int? dailyKeep}) {
     // On top of the newest settings, which may have changed elsewhere on the page.
     setState(() => _v = widget.value.copyWith(
-        delaySeconds: delay ?? _v.delaySeconds, hourlyLimit: hourly ?? _v.hourlyLimit, dailyLimit: daily ?? _v.dailyLimit));
+        delaySeconds: delay ?? _v.delaySeconds,
+        hourlyLimit: hourly ?? _v.hourlyLimit,
+        dailyLimit: daily ?? _v.dailyLimit,
+        hourlyKeep: hourlyKeep ?? _v.hourlyKeep,
+        dailyKeep: dailyKeep ?? _v.dailyKeep));
     widget.onChanged(_v);
   }
 
@@ -446,7 +485,8 @@ class _LimitsEditorState extends State<LimitsEditor> {
     return v == null || v < 1 ? fallback : v;
   }
 
-  Widget _limit(String title, int value, TextEditingController ctrl, int fallback, ValueChanged<int> set) =>
+  Widget _limit(String title, int value, TextEditingController ctrl, int fallback, ValueChanged<int> set,
+          {required int left, required TextEditingController keepCtrl, required ValueChanged<int> keep}) =>
       Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
@@ -461,6 +501,24 @@ class _LimitsEditorState extends State<LimitsEditor> {
             inputFormatters: [FilteringTextInputFormatter.digitsOnly],
             decoration: const InputDecoration(labelText: 'Messages', isDense: true),
             onChanged: (_) => set(_parse(ctrl, fallback)),
+          ),
+        if (value > 0 && widget.keepForCodes)
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: TextField(
+              controller: keepCtrl,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                labelText: 'Keep for sign-in codes and urgent texts',
+                helperText: left == value
+                    ? 'Nothing is kept: campaigns may use all $value.'
+                    : 'Campaigns stop at $left. The other ${value - left} stay free for codes.',
+                helperMaxLines: 2,
+                isDense: true,
+              ),
+              onChanged: (_) => keep(int.tryParse(keepCtrl.text.trim()) ?? 0),
+            ),
           ),
       ]);
 
@@ -477,8 +535,10 @@ class _LimitsEditorState extends State<LimitsEditor> {
           label: '${_v.delaySeconds} s',
           onChanged: (v) => _set(delay: v.round()),
         ),
-        _limit('Hourly limit', _v.hourlyLimit, _hourly, SendSettings.defaultHourlyLimit, (v) => _set(hourly: v)),
-        _limit('Daily limit', _v.dailyLimit, _daily, SendSettings.defaultDailyLimit, (v) => _set(daily: v)),
+        _limit('Hourly limit', _v.hourlyLimit, _hourly, SendSettings.defaultHourlyLimit, (v) => _set(hourly: v),
+            left: _v.ordinary.hourlyLimit, keepCtrl: _hourlyKeep, keep: (v) => _set(hourlyKeep: v)),
+        _limit('Daily limit', _v.dailyLimit, _daily, SendSettings.defaultDailyLimit, (v) => _set(daily: v),
+            left: _v.ordinary.dailyLimit, keepCtrl: _dailyKeep, keep: (v) => _set(dailyKeep: v)),
         const SizedBox(height: 12),
       ]);
 }

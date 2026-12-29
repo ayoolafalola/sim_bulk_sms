@@ -203,6 +203,29 @@ class CampaignRepository {
   Future<void> setSignatureOff(int campaignId) =>
       _db.update('campaigns', {'signature_off': 1, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
 
+  /// Its texts go between other campaigns' texts (see [priorityDue]).
+  Future<void> setPriority(int campaignId) =>
+      _db.update('campaigns', {'priority': 1, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
+
+  Future<bool> isPriority(int campaignId) async =>
+      (Sqflite.firstIntValue(await _db.rawQuery('SELECT priority FROM campaigns WHERE id = ?', [campaignId])) ?? 0) == 1;
+
+  /// Whether this phone has ever been given a priority text. Only then is
+  /// there anything to keep part of the limits for.
+  Future<bool> hasPriority() async =>
+      (await _db.query('campaigns', columns: ['id'], where: 'priority = 1', limit: 1)).isNotEmpty;
+
+  /// Priority campaigns with a text to send now, oldest first. One still
+  /// waiting for its last results ("running") may have been given more.
+  Future<List<int>> priorityDue() async => [
+        for (final r in await _db.rawQuery('''
+          SELECT c.id FROM campaigns c WHERE c.priority = 1
+            AND (c.status IN ('ready', 'running') OR (c.status = 'paused' AND c.paused_reason IS NULL))
+            AND EXISTS (SELECT 1 FROM campaign_recipients r WHERE r.campaign_id = c.id AND r.status = 'pending')
+          ORDER BY c.id'''))
+          r['id'] as int,
+      ];
+
   /// The SIM its texts go from, chosen on the web: "all", a slot, or null.
   Future<void> setSimChoice(int campaignId, String? choice) =>
       _db.update('campaigns', {'sim_choice': choice, 'updated_at': _now()}, where: 'id = ?', whereArgs: [campaignId]);
