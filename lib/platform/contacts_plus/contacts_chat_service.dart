@@ -185,7 +185,8 @@ class ContactsChatService {
   Future<List<ChatSummary>> conversations() async {
     final token = await _auth.accessToken();
     if (token == null) return const [];
-    final data = (await _auth.api.get('/conversations', token: token))['data'] as Map;
+    // Photos by link: the list doesn't show them, and whole ones made it about 2 MB each time.
+    final data = (await _auth.api.get('/conversations?photos=links', token: token))['data'] as Map;
     return [for (final c in (data['conversations'] as List).cast<Map>()) ChatSummary.fromJson(c)];
   }
 
