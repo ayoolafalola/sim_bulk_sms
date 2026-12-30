@@ -42,7 +42,7 @@ done
 
 echo "▸ Checking"
 for path in / /app/ /app/send /developers/ /privacy/ /terms/; do
-  code="$(curl -s -o /dev/null -w '%{http_code}' "$SITE$path")"
+  code="$(curl -s -m 30 --retry 2 --retry-delay 2 -o /dev/null -w '%{http_code}' "$SITE$path" || true)"
   echo "  $SITE$path → $code"
   [[ "$code" == 200 ]] || { echo "The site isn't answering properly at $path."; exit 1; }
 done
