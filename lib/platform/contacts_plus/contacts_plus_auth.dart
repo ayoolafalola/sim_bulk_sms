@@ -8,6 +8,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'contacts_plus_api.dart';
 import 'contacts_plus_config.dart';
+import 'renewal_lock.dart';
 
 /// The Contacts++ member signed in to Messages++.
 @immutable
@@ -34,11 +35,16 @@ class ContactsPlusAccount {
 /// with the PKCE verifier, for a separate, scoped session. Tokens live in the
 /// Keychain/Keystore under Messages++'s own keys.
 class ContactsPlusAuth {
-  ContactsPlusAuth({FlutterSecureStorage? storage, ContactsPlusApi? api})
-      : _storage = storage ?? const FlutterSecureStorage(),
+  ContactsPlusAuth({
+    FlutterSecureStorage? storage,
+    ContactsPlusApi? api,
+    RenewalLock? lock,
+    Duration settle = const Duration(seconds: 1),
+  })  : _storage = storage ?? const FlutterSecureStorage(),
+        _lock = lock ?? RenewalLock(),
+        _settle = settle,
         api = api ?? ContactsPlusApi() {
     this.api.tokenRefresher = refresh;
-    this.api.onSessionRejected = clearSession;
   }
 
   static const _accessKey = 'cpp_access_token';
@@ -47,10 +53,16 @@ class ContactsPlusAuth {
   static const _pendingStateKey = 'cpp_pending_state';
   static const _pendingVerifierKey = 'cpp_pending_verifier';
   static const _scopesKey = 'cpp_scopes';
+  static const _signInKey = 'cpp_sign_in_id';
+  static const _endedKey = 'cpp_sign_in_ended';
   static const _pendingNumberTextsKey = 'cpp_pending_number_texts';
 
   final FlutterSecureStorage _storage;
   final ContactsPlusApi api;
+  final RenewalLock _lock;
+
+  /// How long another part of the app gets to save the tokens it just got.
+  final Duration _settle;
   final _changes = StreamController<ContactsPlusAccount?>.broadcast();
   Completer<String?>? _refreshing;
 
@@ -129,7 +141,8 @@ class ContactsPlusAuth {
       (uri.scheme == 'https' && uri.host == 'contacts.comeriver.com' && uri.path == '/messages/auth/callback') ||
       (uri.scheme == ContactsPlusConfig.callbackScheme && uri.host == 'auth' && uri.path == '/callback');
 
-  Future<ContactsPlusAccount> completeSignIn(Uri callback, {required String platform}) async {
+  /// [installationId] tells Contacts++ it is the same phone as before (Installation).
+  Future<ContactsPlusAccount> completeSignIn(Uri callback, {required String platform, String? installationId}) async {
     if (!isCallback(callback)) {
       throw const ContactsPlusException('This sign-in link is not for Messages++.');
     }
@@ -156,10 +169,15 @@ class ContactsPlusAuth {
       'code_verifier': verifier,
       'device_name': 'Messages++ on ${platform == 'ios' ? 'iPhone' : 'Android'}',
       'platform': platform,
+      if (installationId != null) 'installation_id': installationId,
     });
     final data = response['data'] as Map;
     final previous = await accessToken();
-    await _storeTokens(data['tokens'] as Map);
+    final tokens = data['tokens'] as Map;
+    // In turn with renewals, so one still running can't put the old session back.
+    await _lock.run(() => _storeTokens(tokens));
+    await _storage.write(key: _signInKey, value: '${tokens['session_id'] ?? randomToken(16)}');
+    await _storage.delete(key: _endedKey);
     final scopes = data['scopes'];
     if (scopes is List) {
       await _storage.write(key: _scopesKey, value: jsonEncode(scopes));
@@ -181,7 +199,8 @@ class ContactsPlusAuth {
   /// server ended the session (it answered 401). Anything else (no signal,
   /// a timeout, the server down for a moment, the keystore not readable
   /// yet) throws a [ContactsPlusException] and keeps the session, so the
-  /// next request renews it. Concurrent callers share one refresh.
+  /// next request renews it. Concurrent callers share one refresh, and the
+  /// app's other isolates wait their turn ([RenewalLock]) and use its result.
   Future<String?> refresh(String failedToken) async {
     final current = await accessToken();
     if (current != null && current != failedToken) return current;
@@ -191,36 +210,64 @@ class ContactsPlusAuth {
     completer.future.ignore();
     _refreshing = completer;
     try {
-      final String? refreshToken;
-      try {
-        refreshToken = await _storage.read(key: _refreshKey);
-      } catch (_) {
-        throw const ContactsPlusException('Messages++ couldn’t read its Contacts++ sign-in yet. Try again.');
-      }
-      if (refreshToken == null) {
-        completer.complete(null);
-        return null;
-      }
-      final response = await api.post('/auth/refresh', {'refresh_token': refreshToken});
-      final tokens = (response['data'] as Map)['tokens'] as Map;
-      await _storeTokens(tokens);
-      final renewed = '${tokens['access_token']}';
+      final renewed = await _lock.run(() => _renew(failedToken));
       completer.complete(renewed);
       return renewed;
-    } on ContactsPlusException catch (e, stack) {
-      if (e.statusCode == 401) {
-        await clearSession();
-        completer.complete(null);
-        return null;
-      }
-      completer.completeError(e, stack);
-      rethrow;
     } catch (e, stack) {
       completer.completeError(e, stack);
       rethrow;
     } finally {
       _refreshing = null;
     }
+  }
+
+  Future<String?> _renew(String failedToken) async {
+    // Renewed by another part of the app while this one waited.
+    final current = await accessToken();
+    if (current != null && current != failedToken) return current;
+    final used = await _readRefreshToken();
+    if (used == null) {
+      if (current != null) await _sessionEnded();
+      return null;
+    }
+    try {
+      final response = await api.post('/auth/refresh', {'refresh_token': used});
+      final tokens = (response['data'] as Map)['tokens'] as Map;
+      await _storeTokens(tokens);
+      return '${tokens['access_token']}';
+    } on ContactsPlusException catch (e) {
+      if (e.statusCode != 401) rethrow;
+      // Refused: the sign-in is over, unless these were old tokens and newer
+      // ones are saved (or are being saved) by another part of the app.
+      if (await _readRefreshToken() == used) await Future<void>.delayed(_settle);
+      final saved = await _readRefreshToken();
+      if (saved != null && saved != used) return accessToken();
+      if (saved != null) await _sessionEnded();
+      return null;
+    }
+  }
+
+  Future<String?> _readRefreshToken() async {
+    try {
+      return await _storage.read(key: _refreshKey);
+    } catch (_) {
+      throw const ContactsPlusException('Messages++ couldn’t read its Contacts++ sign-in yet. Try again.');
+    }
+  }
+
+  /// Which sign-in this is; null when signed out. It changes each time
+  /// someone signs in, not when the session is renewed.
+  Future<String?> signInId() async =>
+      await accessToken() == null ? null : await _read(_signInKey) ?? 'before-sign-ins-were-named';
+
+  /// Whether Contacts++ ended the sign-in and nobody signed in again since.
+  Future<bool> signInEnded() async => await _read(_endedKey) != null;
+
+  /// True once for each time the sign-in was ended, to notify about it.
+  Future<bool> takeSignInEndedNotice() async {
+    if (await _read(_endedKey) != 'untold') return false;
+    await _storage.write(key: _endedKey, value: 'told');
+    return true;
   }
 
   Future<void> signOut() async {
@@ -237,23 +284,39 @@ class ContactsPlusAuth {
 
   Future<void> _endSession(String token) async {
     try {
-      await api.post('/auth/logout', const {}, token: token);
+      // Never with a renewed token: that is the new session's, not this one's.
+      await api.post('/auth/logout', const {}, token: token, renew: false);
     } catch (_) {
       // It expires by itself.
     }
   }
 
+  /// Signed out on purpose: nothing to warn about.
   Future<void> clearSession() async {
+    await _storage.delete(key: _endedKey);
+    await _wipe();
+  }
+
+  /// The server ended the sign-in: the phone says so (SignedOutBanner, and a
+  /// notification from the background sender).
+  Future<void> _sessionEnded() async {
+    await _storage.write(key: _endedKey, value: 'untold');
+    await _wipe();
+  }
+
+  Future<void> _wipe() async {
     await _storage.delete(key: _accessKey);
     await _storage.delete(key: _refreshKey);
     await _storage.delete(key: _scopesKey);
     await _storage.delete(key: _accountKey);
+    await _storage.delete(key: _signInKey);
     _changes.add(null);
   }
 
   Future<void> _storeTokens(Map<dynamic, dynamic> tokens) async {
-    await _storage.write(key: _accessKey, value: '${tokens['access_token']}');
+    // The refresh token first: stopped in between, the phone can still renew.
     await _storage.write(key: _refreshKey, value: '${tokens['refresh_token']}');
+    await _storage.write(key: _accessKey, value: '${tokens['access_token']}');
   }
 
   Future<void> _clearPending() async {

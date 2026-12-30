@@ -23,10 +23,11 @@ class ContactsPlusException implements Exception {
 
 /// JSON client for the Contacts++ `/api/v1` service.
 ///
-/// A 401 is retried once with a refreshed token ([tokenRefresher]); a second
-/// 401, or a refresh the server refused, calls [onSessionRejected] so the app
-/// signs out locally. A refresh that couldn't reach the server throws its
-/// error instead and the session is kept.
+/// A 401 is retried with a refreshed token ([tokenRefresher]), and once more
+/// when that one was replaced meanwhile by another part of the app. Only a
+/// refresh the server refuses ends the sign-in (the refresher does that): a
+/// refused request alone doesn't, and neither does a refresh that couldn't
+/// reach the server, which throws its error.
 class ContactsPlusApi {
   ContactsPlusApi({http.Client? client, String? baseUrl})
       : _client = client ?? http.Client(),
@@ -37,12 +38,12 @@ class ContactsPlusApi {
   static const _timeout = Duration(seconds: 20);
 
   Future<String?> Function(String failedToken)? tokenRefresher;
-  Future<void> Function()? onSessionRejected;
 
   Future<Map<String, dynamic>> get(String path, {String? token}) => _send('GET', path, token: token);
 
-  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {String? token}) =>
-      _send('POST', path, token: token, body: body);
+  /// With [renew] false a refused [token] is not renewed.
+  Future<Map<String, dynamic>> post(String path, Map<String, dynamic> body, {String? token, bool renew = true}) =>
+      _send('POST', path, token: token, body: body, renew: renew);
 
   Future<Map<String, dynamic>> put(String path, Map<String, dynamic> body, {String? token}) =>
       _send('PUT', path, token: token, body: body);
@@ -50,7 +51,8 @@ class ContactsPlusApi {
   Future<Map<String, dynamic>> delete(String path, {String? token, Map<String, dynamic>? body}) =>
       _send('DELETE', path, token: token, body: body);
 
-  Future<Map<String, dynamic>> _send(String method, String path, {String? token, Map<String, dynamic>? body}) async {
+  Future<Map<String, dynamic>> _send(String method, String path,
+      {String? token, Map<String, dynamic>? body, bool renew = true}) async {
     final uri = Uri.parse('$_baseUrl$path');
     Future<http.Response> attempt(String? bearer) async {
       final request = http.Request(method, uri)
@@ -72,10 +74,12 @@ class ContactsPlusApi {
     }
 
     var response = await attempt(token);
-    if (response.statusCode == 401 && token != null) {
-      final renewed = await tokenRefresher?.call(token);
-      if (renewed != null && renewed != token) response = await attempt(renewed);
-      if (response.statusCode == 401) await onSessionRejected?.call();
+    var used = token;
+    for (var tries = 0; renew && tries < 2 && response.statusCode == 401 && used != null; tries++) {
+      final renewed = await tokenRefresher?.call(used);
+      if (renewed == null || renewed == used) break;
+      used = renewed;
+      response = await attempt(renewed);
     }
     return _decode(response);
   }

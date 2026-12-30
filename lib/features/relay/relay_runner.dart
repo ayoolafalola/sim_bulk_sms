@@ -85,8 +85,11 @@ String relayCampaignName(RelayBatch batch) {
 }
 
 class ContactsRelayTransport implements RelayTransport {
-  ContactsRelayTransport(this._auth);
+  ContactsRelayTransport(this._auth, {this.installationId});
   final ContactsPlusAuth _auth;
+
+  /// Names this phone, so its next sign-in is known to be the same one.
+  final Future<String?> Function()? installationId;
 
   @override
   Future<List<RelayBatch>> claim({bool priorityOnly = false}) async {
@@ -94,9 +97,15 @@ class ContactsRelayTransport implements RelayTransport {
     if (token == null) return const [];
     // "redelivery": claims of ours that never reported come back too (claim
     // below skips the ones this phone already holds).
-    final data =
-        (await _auth.api.post('/messages-plus/relay/claim', {'redelivery': true, if (priorityOnly) 'priority_only': true},
-            token: token))['data'] as Map;
+    final installation = await installationId?.call();
+    final data = (await _auth.api.post(
+        '/messages-plus/relay/claim',
+        {
+          'redelivery': true,
+          if (priorityOnly) 'priority_only': true,
+          if (installation != null) 'installation_id': installation,
+        },
+        token: token))['data'] as Map;
     return [
       for (final b in (data['batches'] as List).cast<Map>())
         RelayBatch(
@@ -121,7 +130,9 @@ class ContactsRelayTransport implements RelayTransport {
   @override
   Future<void> report(List<Map<String, dynamic>> results) async {
     final token = await _auth.accessToken();
-    if (token == null || results.isEmpty) return;
+    if (results.isEmpty) return;
+    // Not told: they are kept to tell after signing in.
+    if (token == null) throw const ContactsPlusException('Not signed in to Contacts++.');
     await _auth.api.post('/messages-plus/relay/results', {'results': results}, token: token);
   }
 
@@ -152,13 +163,18 @@ class ContactsRelayTransport implements RelayTransport {
 /// chats first, then the SIM, with the send limits, delays and opt-out list.
 /// Opted-out numbers are never texted and are reported as `opted_out`.
 class RelayRunner {
-  RelayRunner({required this.db, required this.transport, required this.campaigns, String Function()? platform})
+  RelayRunner(
+      {required this.db, required this.transport, required this.campaigns, this.signInId, String Function()? platform})
       : _platform = platform ?? (() => 'android');
 
   final Database db;
   final RelayTransport transport;
   final CampaignRepository campaigns;
+
+  /// Which sign-in this is (ContactsPlusAuth.signInId); null when signed out.
+  final Future<String?> Function()? signInId;
   final String Function() _platform;
+  static const _toldKey = 'relay_told_sign_in';
 
   /// Claims waiting texts and makes campaigns of them. Returns the new
   /// campaign ids (ready to send).
@@ -297,10 +313,18 @@ class RelayRunner {
           WHERE c.status = 'ready' AND l.reported = 'claimed' ORDER BY c.id''')) r['id'] as int,
       ];
 
-  /// Tells Contacts++ what happened to each text since the last report.
+  /// Tells Contacts++ what happened to each text since the last report. The
+  /// first time after signing in, the last 30 days are told again: results
+  /// from around a sign-out may not have been taken (repeats are ignored).
   Future<int> reportResults() async {
+    final signIn = await signInId?.call();
+    final told = signIn == null
+        ? null
+        : (await db.query('app_settings', where: 'key = ?', whereArgs: [_toldKey])).firstOrNull?['value'] as String?;
+    final again = signIn != null && signIn != told;
+    final since = DateTime.now().toUtc().subtract(const Duration(days: 30)).toIso8601String();
     final rows = await db.rawQuery('''
-      SELECT l.job_id, l.reported, r.status, r.last_error_code, r.last_error_message, r.last_sim,
+      SELECT l.job_id, l.reported, l.created_at, r.status, r.last_error_code, r.last_error_message, r.last_sim,
         (SELECT a.platform FROM send_attempts a WHERE a.campaign_recipient_id = r.id
           ORDER BY a.attempt_number DESC LIMIT 1) AS platform
       FROM relay_links l JOIN campaign_recipients r ON r.id = l.campaign_recipient_id''');
@@ -313,9 +337,10 @@ class RelayRunner {
         'cancelled' => 'cancelled',
         _ => null, // still on its way, or unknown until resolved
       };
-      if (status == null || status == r['reported']) continue;
+      final repeat = again && '${r['created_at']}'.compareTo(since) >= 0;
+      if (status == null || (status == r['reported'] && !repeat)) continue;
       // The server needs "sent" before "delivered".
-      if (status == 'delivered' && r['reported'] == 'claimed') {
+      if (status == 'delivered' && (repeat || r['reported'] == 'claimed')) {
         results.add({'id': r['job_id'], 'status': 'sent', 'channel': _channel(r['platform'])});
       }
       results.add({
@@ -329,13 +354,15 @@ class RelayRunner {
         if (r['last_sim'] != null) 'sim': _cut('${r['last_sim']}', 60),
       });
     }
-    if (results.isEmpty) return 0;
     for (var i = 0; i < results.length; i += 500) {
       await transport.report(results.sublist(i, (i + 500).clamp(0, results.length)));
     }
     final b = db.batch();
     for (final r in results) {
       b.update('relay_links', {'reported': r['status']}, where: 'job_id = ?', whereArgs: [r['id']]);
+    }
+    if (again) {
+      b.insert('app_settings', {'key': _toldKey, 'value': signIn}, conflictAlgorithm: ConflictAlgorithm.replace);
     }
     await b.commit(noResult: true);
     return results.length;

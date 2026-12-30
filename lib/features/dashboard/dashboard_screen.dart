@@ -19,6 +19,7 @@ import '../replies/campaign_replies.dart';
 import '../replies/replies_view.dart';
 import '../replies/reply_providers.dart';
 import '../settings/send_usage.dart';
+import '../account/signed_out_banner.dart';
 import '../setup/setup_banner.dart';
 
 /// The Campaigns tab (home): this week at a glance, what's scheduled, drafts
@@ -276,6 +277,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       children: [
                         if (selected == null) ...[
                           if (setup != null && !setup.complete) SetupBanner(missing: setup.missingRequired),
+                          if (ref.watch(signInEndedProvider).valueOrNull ?? false) const SignedOutBanner(),
                           if (caps != null && !caps.canSendDirectly) _CapabilityNote(caps),
                           const _BirthdayCard(),
                         ],

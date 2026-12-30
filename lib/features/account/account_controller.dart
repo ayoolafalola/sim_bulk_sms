@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app/providers.dart';
 import '../../platform/contacts_plus/contacts_plus_api.dart';
 import '../../platform/contacts_plus/contacts_plus_auth.dart';
+import '../../platform/contacts_plus/installation.dart';
 import '../../platform/contacts_plus/messages_push_service.dart';
 import '../organizations/organization_links.dart';
 import '../organizations/organizations_controller.dart';
@@ -73,7 +74,8 @@ class AccountController extends AsyncNotifier<ContactsPlusAccount?> {
   /// Finishes sign-in from `messagesplus://auth/callback?...`.
   Future<ContactsPlusAccount> completeSignIn(Uri callback) async {
     final platform = defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
-    final account = await _auth.completeSignIn(callback, platform: platform);
+    final account = await _auth.completeSignIn(callback,
+        platform: platform, installationId: await Installation(ref.read(databaseProvider)).id());
     await _keepOrganizationDataFor(account);
     state = AsyncData(account);
     return account;

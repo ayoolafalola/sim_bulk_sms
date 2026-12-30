@@ -5,13 +5,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../app/sending_providers.dart';
 import '../account/account_controller.dart';
+import '../../platform/contacts_plus/installation.dart';
 import '../../platform/sms/sms_capability_service.dart';
 import '../sms_sending/sim_health.dart';
 import 'relay_runner.dart';
 
 final relayRunnerProvider = Provider((ref) => RelayRunner(
       db: ref.watch(databaseProvider),
-      transport: ContactsRelayTransport(ref.watch(contactsPlusAuthProvider)),
+      transport: ContactsRelayTransport(ref.watch(contactsPlusAuthProvider),
+          installationId: Installation(ref.watch(databaseProvider)).id),
+      signInId: ref.watch(contactsPlusAuthProvider).signInId,
       campaigns: ref.watch(campaignRepositoryProvider),
       platform: () => Platform.isIOS ? 'ios' : 'android',
     ));
@@ -32,6 +35,11 @@ class RelayController {
     if (_busy || _ref.read(accountProvider).valueOrNull == null) return;
     _busy = true;
     try {
+      // The background sender found the sign-in ended: the screens say so too.
+      if (await _ref.read(contactsPlusAuthProvider).signInEnded()) {
+        _ref.invalidate(accountProvider);
+        return;
+      }
       final runner = _ref.read(relayRunnerProvider);
       await _reportSims(runner);
       final fresh = await runner.claim();

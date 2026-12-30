@@ -7,6 +7,7 @@ import 'package:sim_bulk_sms/app/sending_providers.dart';
 import 'package:sim_bulk_sms/app/theme.dart';
 import 'package:sim_bulk_sms/domain/models/campaign.dart';
 import 'package:sim_bulk_sms/domain/models/statuses.dart';
+import 'package:sim_bulk_sms/features/account/signed_out_banner.dart';
 import 'package:sim_bulk_sms/features/dashboard/dashboard_screen.dart';
 import 'package:sim_bulk_sms/features/setup/setup_status.dart';
 import 'package:sim_bulk_sms/platform/sms/sms_capability_service.dart';
@@ -19,8 +20,9 @@ Campaign campaign(int id, String name, CampaignStatus s, {int n = 10, String tem
     id: id, name: name, messageTemplate: template, status: s, platform: 'android', recipientCount: n,
     createdAt: DateTime(2026, 10, 20));
 
-Widget host(DashboardStats stats, {SmsCapabilities caps = androidOk, SetupStatus? setup}) => ProviderScope(
+Widget host(DashboardStats stats, {SmsCapabilities caps = androidOk, SetupStatus? setup, bool signInEnded = false}) => ProviderScope(
       overrides: [
+        signInEndedProvider.overrideWith((ref) async => signInEnded),
         capabilitiesProvider.overrideWith((ref) async => caps),
         dashboardStatsProvider.overrideWith((ref) async => stats),
         setupStatusProvider.overrideWith((ref) async => setup),
@@ -29,6 +31,14 @@ Widget host(DashboardStats stats, {SmsCapabilities caps = androidOk, SetupStatus
     );
 
 void main() {
+  testWidgets('a sign-in Contacts++ ended is said here, with the way back in', (t) async {
+    const stats = DashboardStats(contacts: 0, groups: 0, drafts: 0, recent: []);
+    await t.pumpWidget(host(stats, signInEnded: true));
+    await t.pumpAndSettle();
+    expect(find.text('Signed out of Contacts++'), findsOneWidget);
+    expect(find.text('Sign in again'), findsOneWidget);
+  });
+
   testWidgets('no campaigns yet: one clear next step', (t) async {
     await t.pumpWidget(host(const DashboardStats(contacts: 0, groups: 0, drafts: 0, recent: [])));
     await t.pumpAndSettle();

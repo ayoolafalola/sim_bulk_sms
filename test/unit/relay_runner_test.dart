@@ -371,4 +371,30 @@ void main() {
     await runner.reportResults();
     expect(transport.reports.single, containsPair('status', 'cancelled'));
   });
+
+  test('after signing in again the results are told once more, and only then', () async {
+    var signIn = 's-1';
+    final signedIn = RelayRunner(db: db, transport: transport, campaigns: campaigns, signInId: () async => signIn);
+    transport.waiting = [
+      const RelayBatch(id: 'b1', jobs: [
+        RelayJob(id: 'j1', to: '+2348031111111', body: 'Hi'),
+        RelayJob(id: 'j2', to: '+2348032222222', body: 'Hi'),
+      ]),
+    ];
+    final id = (await signedIn.claim()).single;
+    await db.update('campaign_recipients', {'status': 'delivered'},
+        where: 'campaign_id = ? AND phone_number_snapshot = ?', whereArgs: [id, '+2348031111111']);
+    await signedIn.reportResults();
+    transport.reports.clear();
+    await signedIn.reportResults();
+    expect(transport.reports, isEmpty);
+
+    signIn = 's-2';
+    await signedIn.reportResults();
+    // One still waiting to be sent has no result to tell.
+    expect(transport.reports.map((r) => '${r['id']} ${r['status']}'), ['j1 sent', 'j1 delivered']);
+    transport.reports.clear();
+    await signedIn.reportResults();
+    expect(transport.reports, isEmpty);
+  });
 }

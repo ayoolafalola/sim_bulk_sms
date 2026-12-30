@@ -1,7 +1,6 @@
 Bug fixes and Performance Upgrades
 
+• The app no longer signs itself out of Contacts++ while it is sending in the background.
+• After you sign in again on the same phone, texts it was sending carry on, and their results are shared.
+• If you do get signed out, a notification and a note on Campaigns tell you, so waiting texts aren't missed.
 • Before you send a failed text again, the app checks that it isn't already on its way.
-• Choose which SIMs may send. A SIM that is off is not used, even for texts from the web.
-• Set the delay and limits for each SIM and the whole phone, and see how much is used.
-• A SIM that refuses 5 texts in a row is paused. Its texts wait, and go when it works again.
-• Names in your message? You can now send one text without names to 20 people at once.

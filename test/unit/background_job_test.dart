@@ -98,8 +98,8 @@ void main() {
   late DateTime now;
   late int groupId;
 
-  BackgroundJob job({Future<void> Function()? shareReplies}) => BackgroundJob(
-        shareReplies: shareReplies,
+  BackgroundJob job({Future<void> Function()? shareReplies, Future<bool> Function()? signInEnded}) => BackgroundJob(
+        shareReplies: shareReplies, signInEnded: signInEnded,
         host: host, sms: sms, orchestrator: orch, campaigns: campaigns, schedules: schedules,
         runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
         clock: () => now,
@@ -417,5 +417,11 @@ void main() {
     }).run();
     expect(sentBefore, 0);
     expect(sms.sentTo, hasLength(2));
+  });
+
+  test('a sign-in that Contacts++ ended is notified', () async {
+    host.queue.add(const BackgroundJobRequest.check());
+    await job(signInEnded: () async => true).run();
+    expect(host.results.single, startsWith('Signed out of Contacts++ — '));
   });
 }

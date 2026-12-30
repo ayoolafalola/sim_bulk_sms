@@ -22,6 +22,7 @@ import '../features/sms_sending/sim_health.dart';
 import '../platform/contacts_plus/contacts_chat_service.dart';
 import '../platform/contacts_plus/contacts_number_service.dart';
 import '../platform/contacts_plus/contacts_plus_auth.dart';
+import '../platform/contacts_plus/installation.dart';
 import '../platform/email/email_senders.dart';
 import '../platform/email/google_gmail_auth.dart';
 import '../platform/messages/messages_service.dart';
@@ -47,8 +48,16 @@ Future<void> backgroundMain() async {
     final sms = AndroidSmsService();
     final settings = SettingsRepository(db);
     final gmail = GoogleGmailAuth();
-    RelayRunner relay() =>
-        RelayRunner(db: db, transport: ContactsRelayTransport(ContactsPlusAuth()), campaigns: campaigns);
+    final installation = Installation(db);
+    RelayRunner relay() {
+      final auth = ContactsPlusAuth();
+      return RelayRunner(
+          db: db,
+          transport: ContactsRelayTransport(auth, installationId: installation.id),
+          campaigns: campaigns,
+          signInId: auth.signInId);
+    }
+
     Future<void> reportSims() async {
       try {
         await relay().reportSims(await sms.getAvailableSubscriptions(),
@@ -121,6 +130,7 @@ Future<void> backgroundMain() async {
         return {...await r.claim(), ...await r.unstarted()}.toList();
       },
       claimPriority: () => relay().claim(priorityOnly: true),
+      signInEnded: () => ContactsPlusAuth().takeSignInEndedNotice(),
     ).run();
   } catch (e, st) {
     debugPrint('Background sending failed: $e\n$st');

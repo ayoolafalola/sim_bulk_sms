@@ -25,7 +25,7 @@ class BackgroundJob {
   BackgroundJob({
     required this.host, required this.sms, required this.orchestrator, required this.runner,
     required this.campaigns, required this.schedules, this.birthdays, this.reportRelay, this.claimRelay, this.claimPriority,
-    this.shareReplies, this.repliesEvery = const Duration(minutes: 1),
+    this.signInEnded, this.shareReplies, this.repliesEvery = const Duration(minutes: 1),
     DateTime Function()? clock, Future<void> Function(Duration)? sleep,
     this.pollEvery = const Duration(seconds: 2), this.waitForCallbacks = deliveryWait,
     this.progressEvery = const Duration(seconds: 3),
@@ -59,6 +59,10 @@ class BackgroundJob {
   /// during a long send it is repeated every [repliesEvery].
   /// Null where not wired up (some tests).
   final Future<void> Function()? shareReplies;
+  /// True once when Contacts++ ended this phone's sign-in: texts from the web
+  /// and organisations wait until someone signs in, so they are told.
+  /// Null where not wired up (some tests).
+  final Future<bool> Function()? signInEnded;
   final Duration pollEvery, waitForCallbacks, progressEvery, repliesEvery;
   bool _sharing = false;
   Future<void>? _claiming;
@@ -98,9 +102,19 @@ class BackgroundJob {
         continue;
       }
       await _reportRelay();
+      await _tellSignInEnded();
       await host.scheduleWake(await nextWakeUp(schedules, campaigns, birthdays: birthdays, now: _clock()));
       if (await host.finish()) return;
     }
+  }
+
+  Future<void> _tellSignInEnded() async {
+    try {
+      if (await signInEnded?.call() ?? false) {
+        await host.notifyResult('Signed out of Contacts++',
+            'Texts from the web, the API and your organisations wait. Open Messages++ and sign in again.');
+      }
+    } catch (_) {/* not readable now: the Campaigns tab says it too */}
   }
 
   Future<void> _runDueSchedules() async {

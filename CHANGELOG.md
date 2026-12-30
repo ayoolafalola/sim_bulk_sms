@@ -230,3 +230,13 @@
   other campaigns offer "Only the ones it didn't reach".
 - **Usage:** each SIM in Send settings shows "Last hour 42 of 100 · last 24 hours 180 of 300" with a bar, and when sending starts again
   once a limit is reached; the whole phone's is under Advanced. Campaigns has one line per SIM that is on. Re-read every 10 seconds.
+
+## The app no longer signs itself out, and texts carry on after signing in again (not yet tried on a device)
+- **Cause:** the screen, the background service and the push handler renewed the Contacts++ sign-in separately. Two at the same moment
+  cancelled each other's token, and any request refused twice wiped the sign-in.
+- **Now:** one renewal at a time across them (`RenewalLock`, a file, since they share one process), and only a renewal the server
+  refuses signs out, after checking that no newer tokens were saved. Ending the old session on a new sign-in can't end the new one.
+- **Same phone:** `Installation` names this installation to Contacts++ (kept with the database and in secure storage; both must agree),
+  so it hands over this phone's texts and organisation links. The first report after signing in tells the last 30 days again.
+  Results that couldn't be told while signed out are kept, not marked as told.
+- **Said:** when Contacts++ ends the sign-in, one notification from the background service and a banner on Campaigns until you sign in.

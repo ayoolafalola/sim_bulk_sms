@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -7,14 +9,21 @@ import 'package:http/testing.dart';
 import 'package:sim_bulk_sms/platform/contacts_plus/contacts_plus_api.dart';
 import 'package:sim_bulk_sms/platform/contacts_plus/contacts_plus_auth.dart';
 import 'package:sim_bulk_sms/platform/contacts_plus/contacts_plus_config.dart';
+import 'package:sim_bulk_sms/platform/contacts_plus/installation.dart';
+import 'package:sim_bulk_sms/platform/contacts_plus/renewal_lock.dart';
+import 'package:sim_bulk_sms/data/database/app_database.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   late List<http.Request> requests;
-  late http.Response Function(http.Request) reply;
+  late FutureOr<http.Response> Function(http.Request) reply;
+  late Directory folder;
 
   ContactsPlusAuth auth() => ContactsPlusAuth(
+        lock: RenewalLock(directory: () async => folder.path),
+        settle: const Duration(milliseconds: 50),
         api: ContactsPlusApi(
           baseUrl: 'https://api.test/api/v1',
           client: MockClient((request) async {
@@ -30,8 +39,11 @@ void main() {
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
     requests = [];
+    folder = Directory.systemTemp.createTempSync('cpp_auth');
     reply = (_) => json(500, {'errors': []});
   });
+
+  tearDown(() => folder.deleteSync(recursive: true));
 
   test('sign-in opens Contacts++ with a PKCE challenge, state and only Messages++ scopes', () async {
     final uri = await auth().beginSignIn();
@@ -237,5 +249,145 @@ void main() {
 
     await a.clearSession();
     expect(await a.canTextFromNumber(), isNull);
+  });
+
+  Map<String, String> signedIn() => {
+        'cpp_access_token': 'a-1',
+        'cpp_refresh_token': 'r-1',
+        'cpp_account': jsonEncode({'id': 'u-1', 'display_name': 'Ada'}),
+      };
+
+  /// A server where each renewal ends the access token before it.
+  void strictServer() {
+    var n = 1;
+    reply = (request) async {
+      if (request.url.path.endsWith('/auth/refresh')) {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        if ((jsonDecode(request.body) as Map)['refresh_token'] != 'r-$n') {
+          return json(401, {'errors': []});
+        }
+        n++;
+        return json(200, {
+          'data': {
+            'tokens': {'access_token': 'a-$n', 'refresh_token': 'r-$n'}
+          },
+        });
+      }
+      return n > 1 && request.headers['Authorization'] == 'Bearer a-$n'
+          ? json(200, {'data': {}})
+          : json(401, {'errors': []});
+    };
+  }
+
+  test('the screen and the background sender renewing at once renew once and both carry on', () async {
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    strictServer();
+    final parts = [auth(), auth(), auth()]; // each part of the app has its own
+
+    await Future.wait([for (final p in parts) p.api.get('/connected-app/me', token: 'a-1')]);
+
+    expect(requests.where((r) => r.url.path.endsWith('/auth/refresh')), hasLength(1));
+    expect(await auth().account(), isNotNull);
+    expect(await auth().signInEnded(), isFalse);
+  });
+
+  test('a request that is refused again with a fresh token does not sign out', () async {
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    var n = 1;
+    reply = (request) {
+      if (!request.url.path.endsWith('/auth/refresh')) return json(401, {'errors': []});
+      n++;
+      return json(200, {
+        'data': {
+          'tokens': {'access_token': 'a-$n', 'refresh_token': 'r-$n'}
+        },
+      });
+    };
+
+    await expectLater(auth().api.get('/connected-app/me', token: 'a-1'), throwsA(isA<ContactsPlusException>()));
+
+    expect(await auth().account(), isNotNull);
+    expect(requests, hasLength(5), reason: 'renewed at most twice, then given up');
+  });
+
+  test('a refused renewal keeps the sign-in when another part of the app saved newer tokens', () async {
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    reply = (_) async {
+      const storage = FlutterSecureStorage();
+      await storage.write(key: 'cpp_refresh_token', value: 'r-2');
+      await storage.write(key: 'cpp_access_token', value: 'a-2');
+      return json(401, {'errors': []});
+    };
+
+    expect(await auth().refresh('a-1'), 'a-2');
+    expect(await auth().account(), isNotNull);
+  });
+
+  test('a sign-in the server ended is told once; signing out on purpose is not', () async {
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    reply = (_) => json(401, {'errors': []});
+    expect(await auth().refresh('a-1'), isNull);
+
+    expect(await auth().signInEnded(), isTrue);
+    expect(await auth().takeSignInEndedNotice(), isTrue);
+    expect(await auth().takeSignInEndedNotice(), isFalse);
+    expect(await auth().signInEnded(), isTrue, reason: 'the banner stays until someone signs in');
+
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    reply = (_) => json(200, {'data': {}});
+    await auth().signOut();
+    expect(await auth().account(), isNull);
+    expect(await auth().signInEnded(), isFalse);
+  });
+
+  test('signing in again ends the old session without touching the new one, even when its token ran out', () async {
+    FlutterSecureStorage.setMockInitialValues(signedIn());
+    final a = auth();
+    final start = await a.beginSignIn();
+    reply = (request) => request.url.path.endsWith('/auth/connected-app/token')
+        ? json(200, {
+            'data': {
+              'user': {'id': 'u-1', 'display_name': 'Ada'},
+              'tokens': {'access_token': 'new', 'refresh_token': 'r-new', 'session_id': 's-2'},
+            },
+          })
+        : json(401, {'errors': []});
+
+    await a.completeSignIn(
+        Uri.parse('messagesplus://auth/callback?code=${'c' * 64}&state=${start.queryParameters['state']}'),
+        platform: 'android',
+        installationId: 'phone-1');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    expect((jsonDecode(requests.first.body) as Map)['installation_id'], 'phone-1');
+    expect(requests.where((r) => r.url.path.endsWith('/auth/logout')).map((r) => r.headers['Authorization']),
+        ['Bearer a-1']);
+    expect(await a.accessToken(), 'new');
+    expect(await a.signInId(), 's-2');
+  });
+
+  test('a turn left behind by a part of the app that was stopped is taken over', () async {
+    File('${folder.path}/contacts_plus_renewal.lock').createSync();
+    final lock =
+        RenewalLock(directory: () async => folder.path, staleAfter: const Duration(milliseconds: 200));
+
+    expect(await lock.run(() async => 'done').timeout(const Duration(seconds: 5)), 'done');
+    expect(File('${folder.path}/contacts_plus_renewal.lock').existsSync(), isFalse);
+  });
+
+  test('an installation keeps its name; one whose data was restored elsewhere or reset gets another', () async {
+    sqfliteFfiInit();
+    final db = await openAppDatabase(databaseFactoryFfi, inMemoryDatabasePath);
+    addTearDown(db.close);
+    final first = await Installation(db).id();
+    expect(first, matches(RegExp(r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$')));
+    expect(await Installation(db).id(), first);
+
+    FlutterSecureStorage.setMockInitialValues({}); // the data on another phone
+    final other = await Installation(db).id();
+    expect(other, isNot(first));
+
+    await db.delete('app_settings'); // the app was reset
+    expect(await Installation(db).id(), isNot(other));
   });
 }
