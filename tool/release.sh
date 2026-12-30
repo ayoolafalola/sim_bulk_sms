@@ -97,7 +97,10 @@ fi
 if (( ios )); then
   echo
   echo "━━ iOS $version → App Store Connect ━━"
-  tool/release_ios.sh --wait --listing
+  ios_out="$(mktemp)"
+  tool/release_ios.sh --wait --listing | tee "$ios_out"
+  ahead="$(grep -m1 "^ℹ .*so App Store Connect can't open version" "$ios_out" || true)"
+  rm -f "$ios_out"
   done_parts+=("iOS")
 fi
 if (( site )); then
@@ -111,6 +114,11 @@ echo
 echo "════════════════════════════════════════════════════════════"
 echo "✓ Messages++ $version released in $(( (SECONDS - started) / 60 )) min: ${done_parts[*]:-nothing}"
 (( android )) && echo "  Android is on the Google Play $track track."
-(( ios )) && echo "  iOS is processed and attached to the App Store version: submit it for review in App Store Connect."
+if (( ios )) && [[ -n "$ahead" ]]; then
+  echo "  iOS is on TestFlight, ready to test. Nothing to submit yet:"
+  echo "  $ahead"
+elif (( ios )); then
+  echo "  iOS is processed and attached to the App Store version: submit it for review in App Store Connect."
+fi
 echo "════════════════════════════════════════════════════════════"
 notify "Released $version" "${done_parts[*]:-nothing}"

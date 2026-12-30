@@ -135,6 +135,25 @@ def step(name, fn):
         FAILED.append(name)
 
 
+# App Store states in which no new version can be created yet.
+BUSY_STATES = ('WAITING_FOR_REVIEW', 'IN_REVIEW', 'PENDING_DEVELOPER_RELEASE', 'PENDING_APPLE_RELEASE',
+               'PROCESSING_FOR_APP_STORE', 'WAITING_FOR_EXPORT_COMPLIANCE', 'ACCEPTED')
+
+
+def waiting_on(busy, build_number):
+    """Not a failure: the build is on TestFlight, and the listing waits for the version ahead of it.
+    The release scripts and Contacts++'s deploy.sh look for the first line."""
+    build = f'Build {build_number}' if build_number else 'The new build'
+    if busy is not None:
+        state = busy['attributes']['appStoreState'].replace('_', ' ').lower()
+        ahead = f"Version {busy['attributes']['versionString']} is {state}"
+    else:
+        ahead = 'An earlier version is still with App Review'
+    print(f'ℹ {ahead}, so App Store Connect can\'t open version {VERSION} yet.')
+    print(f'  {build} is on TestFlight. Once that version is released (or rejected), run:')
+    print(f'  python3 tool/asc_listing.py {build_number or ""}')
+
+
 def main():
     build_number = sys.argv[1] if len(sys.argv) > 1 else None
     aid = app_id()
@@ -144,9 +163,19 @@ def main():
     version = next((v for v in versions if v['attributes']['appStoreState'] in (
         'PREPARE_FOR_SUBMISSION', 'READY_FOR_REVIEW', 'DEVELOPER_REJECTED', 'REJECTED', 'METADATA_REJECTED')), None)
     if version is None:
-        version = call('POST', '/v1/appStoreVersions', {'data': {
-            'type': 'appStoreVersions', 'attributes': {'platform': 'IOS', 'versionString': VERSION},
-            'relationships': {'app': {'data': {'type': 'apps', 'id': aid}}}}})['data']
+        busy = next((v for v in versions if v['attributes']['appStoreState'] in BUSY_STATES), None)
+        if busy is not None:
+            waiting_on(busy, build_number)
+            return
+        try:
+            version = call('POST', '/v1/appStoreVersions', {'data': {
+                'type': 'appStoreVersions', 'attributes': {'platform': 'IOS', 'versionString': VERSION},
+                'relationships': {'app': {'data': {'type': 'apps', 'id': aid}}}}})['data']
+        except SystemExit as error:
+            if '(409)' not in str(error):
+                raise
+            waiting_on(None, build_number)
+            return
         print(f'Created App Store version {VERSION}')
     vid = version['id']
     released = any(v['attributes']['appStoreState'] == 'READY_FOR_SALE' for v in versions)
