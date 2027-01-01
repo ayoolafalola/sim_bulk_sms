@@ -49,3 +49,4 @@ app.*.map.json
 
 # Release build settings (Firebase app ids etc.): copy config/production.example.json.
 /config/production.json
+.kotlin/
