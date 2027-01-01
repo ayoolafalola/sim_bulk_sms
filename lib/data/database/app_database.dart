@@ -1,4 +1,5 @@
 import 'package:sqflite/sqflite.dart';
+import 'patient_factory.dart';
 import 'schema_v1.dart';
 import 'schema_v2.dart';
 import 'schema_v3.dart';
@@ -30,11 +31,13 @@ const currentSchemaVersion = 15; // v4 was never used
 /// refuses at once when another connection is writing (MESSAGES-MOBILE-2: the
 /// app didn't start). So a locked database is tried again for about 5 seconds.
 Future<Database> openAppDatabase(DatabaseFactory factory, String path, {bool singleInstance = true}) async {
+  final patient = patientFactory(factory);
+  final waited = Stopwatch()..start();
   for (var tries = 1; ; tries++) {
     try {
-      return await _open(factory, path, singleInstance: singleInstance);
+      return await _open(patient, path, singleInstance: singleInstance);
     } on DatabaseException catch (error) {
-      if (tries >= openTries || !_isLocked(error)) rethrow;
+      if (tries >= openTries || waited.elapsed >= busyLimit || !isDatabaseLocked(error)) rethrow;
       await Future<void>.delayed(openRetryDelay);
     }
   }
@@ -42,12 +45,6 @@ Future<Database> openAppDatabase(DatabaseFactory factory, String path, {bool sin
 
 const openTries = 20;
 const openRetryDelay = Duration(milliseconds: 250);
-
-/// SQLITE_BUSY (5) and SQLITE_LOCKED (6): another connection has it for now.
-bool _isLocked(DatabaseException error) {
-  final text = '$error';
-  return text.contains('database is locked') || text.contains('SQLITE_BUSY') || text.contains('SQLITE_LOCKED');
-}
 
 Future<Database> _open(DatabaseFactory factory, String path, {required bool singleInstance}) {
   return factory.openDatabase(
@@ -57,9 +54,9 @@ Future<Database> _open(DatabaseFactory factory, String path, {required bool sing
       singleInstance: singleInstance,
       onConfigure: (db) async {
         await db.execute('PRAGMA foreign_keys = ON');
-        // The app screen and the background send service each hold a connection:
-        // wait for a lock instead of failing with "database is locked".
-        await db.rawQuery('PRAGMA busy_timeout = 15000');
+        // Short on purpose: a wait here holds the thread every connection
+        // shares. The real waiting is in [patientFactory].
+        await db.rawQuery('PRAGMA busy_timeout = 50');
       },
       onCreate: (db, v) async {
         final batch = db.batch();

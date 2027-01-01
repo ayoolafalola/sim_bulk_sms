@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ServiceCompat
@@ -55,6 +56,8 @@ class SendService : Service() {
         /** Sends asked for that a failed run never took: the next run gets them. */
         private val kept = ConcurrentLinkedQueue<Map<String, Any?>>()
         private var lastFailedNotice = 0L
+        /** Runs in a row that couldn't start. */
+        private var failures = 0
 
         @Volatile var isRunning = false
             private set
@@ -277,6 +280,12 @@ class SendService : Service() {
                 "Sending couldn't start. It is tried again every few minutes; opening ${getString(R.string.app_name)} can help.")
         }
         shutdown(clean = false, retryMs = FAILED_RETRY_MS)
+        // An engine that ended in the middle of a change (the app swiped away) leaves the database
+        // locked for as long as this process lives. Waiting didn't help, so end the process, unless
+        // someone is looking at the app: the guard alarm above starts a fresh one.
+        if (++failures >= 2 && !MainActivity.onScreen) main.postDelayed({
+            if (!MainActivity.onScreen && !isRunning) Process.killProcess(Process.myPid())
+        }, 1000)
     }
 
     /** Dart has stopped (it was told to finish), but new jobs came in: run them in a new engine. */
@@ -304,6 +313,7 @@ class SendService : Service() {
         wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
         isRunning = false
         if (clean) {
+            failures = 0
             WakeScheduler.cancelGuard(this)
             WakeScheduler.setBusy(this, false)
         } else {

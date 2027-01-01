@@ -8,6 +8,12 @@ import io.flutter.plugin.common.MethodChannel
 import app.sim_bulk_sms.phonebook.PhonebookBridge
 
 class MainActivity : FlutterActivity() {
+    companion object {
+        /** Someone is looking at the app. */
+        @Volatile var onScreen = false
+            private set
+    }
+
     private var bridge: SmsBridge? = null
     private var contacts: ContactsBridge? = null
     private var background: BackgroundBridge? = null
@@ -49,5 +55,7 @@ class MainActivity : FlutterActivity() {
         messages?.onActivityResult(requestCode)
     }
 
+    override fun onStart() { super.onStart(); onScreen = true }
+    override fun onStop() { onScreen = false; super.onStop() }
     override fun onDestroy() { bridge?.dispose(); messages?.dispose(); contacts?.dispose(); phonebook?.dispose(); super.onDestroy() }
 }
