@@ -27,7 +27,7 @@
   "@type": "MobileApplication",
   "name": "Messages++",
   "alternateName": "Messages++ by Comeriver",
-  "operatingSystem": "Android",
+  "operatingSystem": "Android, iOS",
   "applicationCategory": "CommunicationApplication",
   "description": "Bulk SMS and group texting from your own SIM: personalised messages to your contact groups by text or email, now or on a schedule.",
   "url": "https://messages.comeriver.com/",
@@ -91,7 +91,7 @@
     "name": "Does it work on iPhone?",
     "acceptedAnswer": {
      "@type": "Answer",
-     "text": "An iPhone version is coming to the App Store. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves."
+     "text": "Yes, with the Messages++ app from the App Store. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves."
     }
    },
    {
@@ -180,8 +180,6 @@
   .store span { display: flex; flex-direction: column; line-height: 1.15; }
   .store small { font-size: .7rem; opacity: .8; }
   .store b { font-size: 1.05rem; font-weight: 700; }
-  .store.soon { background: transparent; cursor: default; }
-  .store.soon:hover { transform: none; }
   .hero-note { margin-top: 14px; font-size: .85rem; color: var(--on-hero-muted); }
   @media (max-width: 880px) { .hero .wrap { grid-template-columns: 1fr; gap: 40px; padding-top: 40px; } .phone { width: 250px; } }
 
@@ -261,7 +259,6 @@
   /* Final CTA + footer */
   .final { text-align: center; }
   .final .stores { justify-content: center; margin-top: 24px; }
-  .final .store.soon { color: var(--fg); border-color: var(--line); }
   footer { border-top: 1px solid var(--line); padding: 32px 0 48px; color: var(--muted); font-size: .9rem; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; justify-content: space-between; align-items: center; }
   footer nav { display: flex; flex-wrap: wrap; gap: 20px; }
@@ -317,9 +314,9 @@ footer .family { margin-top: 20px; }
           <a class="store" href="https://play.google.com/store/apps/details?id=com.comeriver.messages" rel="noopener">
             <svg aria-hidden="true"><use href="#i-play"/></svg><span><small>GET IT ON</small><b>Google Play</b></span>
           </a>
-          <span class="store soon" aria-label="App Store, coming soon">
-            <svg aria-hidden="true"><use href="#i-apple"/></svg><span><small>COMING SOON TO THE</small><b>App Store</b></span>
-          </span>
+          <a class="store" href="https://apps.apple.com/app/id6833393807" rel="noopener">
+            <svg aria-hidden="true"><use href="#i-apple"/></svg><span><small>DOWNLOAD ON THE</small><b>App Store</b></span>
+          </a>
         </div>
         <p class="hero-note">Free to use · Texts come from your own number · No account needed</p>
       </div>
@@ -465,7 +462,7 @@ footer .family { margin-top: 20px; }
         <details><summary>Who pays for the texts?</summary><p>Texts from your own SIM are charged by your carrier like any SMS you send; we charge nothing per message. The app shows how many SMS parts a campaign uses before you send. If you have a Contacts++ number, you can text from it instead, paid from your Contacts++ call credit, and you see the cost before anything is sent.</p></details>
         <details><summary>Why should I make it my default messaging app?</summary><p>Android only lets the default messaging app send texts automatically. As the default, Messages++ shows all your conversations and sends campaigns by itself. You can switch back any time; your texts stay on the phone.</p></details>
         <details><summary>What if I don't make it the default?</summary><p>Campaigns open your usual Messages app with everything filled in, so you tap Send. If everyone gets the same text, you can send to up to 20 people at once. Emails still go by themselves.</p></details>
-        <details><summary>Does it work on iPhone?</summary><p>An iPhone version is coming to the App Store. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves.</p></details>
+        <details><summary>Does it work on iPhone?</summary><p>Yes, with the Messages++ app from the <a href="https://apps.apple.com/app/id6833393807" rel="noopener">App Store</a>. On iPhone, Apple requires you to tap Send for each text from your SIM; emails and chats go by themselves.</p></details>
         <details><summary>Do I need an account?</summary><p>No. Without an account everything stays on your phone. A free Contacts++ account adds free chats with Contacts++ members, backup to a new phone, and writing messages on your computer at <a href="/app/">messages.comeriver.com</a>.</p></details>
         <details><summary>Can I message people who haven't agreed to it?</summary><p>Please don't. Only message people who want to hear from you and follow your country's rules on marketing messages. Mark people as opted out and the app leaves them out of every campaign.</p></details>
         <details><summary>Does it send picture messages?</summary><p>Not yet. Messages++ handles text messages; picture and group messages (MMS) are on the way.</p></details>
@@ -481,9 +478,9 @@ footer .family { margin-top: 20px; }
         <a class="store" href="https://play.google.com/store/apps/details?id=com.comeriver.messages" rel="noopener">
           <svg aria-hidden="true"><use href="#i-play"/></svg><span><small>GET IT ON</small><b>Google Play</b></span>
         </a>
-        <span class="store soon" aria-label="App Store, coming soon">
-          <svg aria-hidden="true"><use href="#i-apple"/></svg><span><small>COMING SOON TO THE</small><b>App Store</b></span>
-        </span>
+        <a class="store" href="https://apps.apple.com/app/id6833393807" rel="noopener">
+          <svg aria-hidden="true"><use href="#i-apple"/></svg><span><small>DOWNLOAD ON THE</small><b>App Store</b></span>
+        </a>
       </div>
     </div>
   </section>
