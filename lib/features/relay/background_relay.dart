@@ -3,10 +3,10 @@ import 'dart:io' show Platform;
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/widgets.dart';
-import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
-import '../../data/database/app_database.dart';
+import '../../app/error_reporting.dart';
+import '../../data/database/own_database.dart';
 import '../../data/repositories/campaign_repository.dart';
 import '../../data/repositories/contact_repository.dart';
 import '../../data/repositories/group_repository.dart';
@@ -45,8 +45,8 @@ Future<void> relayBackgroundHandler(RemoteMessage message) async {
   if (message.data['type'] != 'relay' || !Platform.isAndroid) return;
   try {
     if (!await NativeBackgroundSendService().checkNow()) debugPrint('Messages++ relay push: send service not started');
-  } catch (e) {
-    debugPrint('Messages++ relay push failed: $e');
+  } catch (e, st) {
+    await reportBackgroundFault('relay push', e, st);
   }
 }
 
@@ -55,7 +55,7 @@ Future<void> relayBackgroundHandler(RemoteMessage message) async {
 Future<void> _syncInBackground() async {
   Database? db;
   try {
-    db = await _openOwnConnection();
+    db = await openOwnDatabase();
     final auth = ContactsPlusAuth();
     if (await auth.accessToken() == null) return;
     final campaigns = CampaignRepository(db);
@@ -78,8 +78,8 @@ Future<void> _syncInBackground() async {
     );
     final report = await sync.run(full: false);
     if (report.downloaded > 0 && Platform.isAndroid) await NativeBackgroundSendService().checkNow();
-  } catch (e) {
-    debugPrint('Messages++ web sync push failed: $e');
+  } catch (e, st) {
+    await reportBackgroundFault('web sync push', e, st);
   } finally {
     await db?.close();
   }
@@ -91,12 +91,12 @@ Future<void> _syncInBackground() async {
 Future<void> _refreshOrganizationLinks() async {
   Database? db;
   try {
-    db = await _openOwnConnection();
+    db = await openOwnDatabase();
     final auth = ContactsPlusAuth();
     if (await auth.accessToken() == null) return;
     await OrganizationLinks(db: db, transport: ContactsOrgLinksTransport(auth)).refresh();
-  } catch (e) {
-    debugPrint('Messages++ organisation link push failed: $e');
+  } catch (e, st) {
+    await reportBackgroundFault('organisation link push', e, st);
   } finally {
     await db?.close();
   }
@@ -107,7 +107,7 @@ Future<void> _refreshOrganizationLinks() async {
 Future<void> _syncWorkspace(String? organizationId) async {
   Database? db;
   try {
-    db = await _openOwnConnection();
+    db = await openOwnDatabase();
     final auth = ContactsPlusAuth();
     if (await auth.accessToken() == null) return;
     final store = WorkspaceStore(db);
@@ -117,14 +117,9 @@ Future<void> _syncWorkspace(String? organizationId) async {
     } else {
       await sync.syncAll();
     }
-  } catch (e) {
-    debugPrint('Messages++ workspace push failed: $e');
+  } catch (e, st) {
+    await reportBackgroundFault('workspace push', e, st);
   } finally {
     await db?.close();
   }
 }
-
-/// Its own connection, so closing it when the push is handled leaves the app
-/// screen's and the send service's connection open.
-Future<Database> _openOwnConnection() async =>
-    openAppDatabase(databaseFactory, p.join(await getDatabasesPath(), 'sim_bulk_sms.db'), singleInstance: false);

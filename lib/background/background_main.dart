@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:flutter/widgets.dart';
-import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
-import '../data/database/app_database.dart';
+import '../app/error_reporting.dart';
+import '../data/database/own_database.dart';
 import '../data/repositories/attempt_repository.dart';
 import '../data/repositories/campaign_repository.dart';
 import '../data/repositories/contact_repository.dart';
@@ -29,15 +29,26 @@ import '../platform/messages/messages_service.dart';
 import '../platform/sms/android_sms_service.dart';
 import 'background_host.dart';
 import 'background_job.dart';
+import 'background_runner.dart';
 
 /// Entry point of the headless engine started by the Android `SendService`.
 /// No UI: it works through the service's queue and then asks it to stop.
 @pragma('vm:entry-point')
 Future<void> backgroundMain() async {
   WidgetsFlutterBinding.ensureInitialized();
+  reportUncaughtBackgroundFaults();
   final host = NativeBackgroundHost();
+  await runBackground(
+    host: host,
+    open: openOwnDatabase,
+    work: (db) => _work(host, db),
+    onFault: reportBackgroundFault,
+  );
+}
+
+Future<void> _work(BackgroundHost host, Database db) async {
+  SendOrchestrator? sender;
   try {
-    final db = await openAppDatabase(databaseFactory, p.join(await getDatabasesPath(), 'sim_bulk_sms.db'));
     final attempts = AttemptRepository(db);
     // The service is the only Android sender and has just started, so anything
     // still in flight belongs to a process that died: mark it unknown. The
@@ -64,7 +75,7 @@ Future<void> backgroundMain() async {
             cfg: await settings.load(), health: SimHealth.read(await settings.simHealth()));
       } catch (_) {/* offline or signed out: told on the next change or wake-up */}
     }
-    final orchestrator = SendOrchestrator(
+    final orchestrator = sender = SendOrchestrator(
       sms: sms, attempts: attempts, campaigns: campaigns, settings: settings,
       emailSender: () async => emailSenderFor(await settings.loadEmail(), gmail: gmail),
       // Scheduled runs chat with Contacts++ members too (when signed in).
@@ -131,10 +142,10 @@ Future<void> backgroundMain() async {
       },
       claimPriority: () => relay().claim(priorityOnly: true),
       signInEnded: () => ContactsPlusAuth().takeSignInEndedNotice(),
+      onFault: reportBackgroundFault,
     ).run();
-  } catch (e, st) {
-    debugPrint('Background sending failed: $e\n$st');
-    await host.notifyResult('Background sending stopped', '$e');
-    await host.finish();
+  } finally {
+    await sender?.flushEvents();
+    await sender?.dispose();
   }
 }

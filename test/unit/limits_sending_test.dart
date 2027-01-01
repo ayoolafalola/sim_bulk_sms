@@ -124,6 +124,10 @@ class FakeHost implements BackgroundHost {
 
   @override
   Future<bool> finish() async => true;
+  @override
+  Future<void> stopped() async {}
+  @override
+  Future<void> failed() async {}
 }
 
 void main() {

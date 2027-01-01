@@ -24,7 +24,13 @@ abstract class BackgroundHost {
   set onPause(Future<void> Function(int campaignId)? handler);
   Future<bool> scheduleWake(DateTime? at);
   /// Stops the service if nothing new was queued; returns false otherwise.
+  /// After true it waits a moment for [stopped].
   Future<bool> finish();
+  /// The database is closed: the service may end this engine now.
+  Future<void> stopped();
+  /// The work can't be done now: the service stops and starts again in a few
+  /// minutes, keeping the sends it was asked for, and says so once in a while.
+  Future<void> failed();
 }
 
 class NativeBackgroundHost implements BackgroundHost {
@@ -70,4 +76,10 @@ class NativeBackgroundHost implements BackgroundHost {
 
   @override
   Future<bool> finish() async => await _ch.invokeMethod<bool>('finish') ?? true;
+
+  @override
+  Future<void> stopped() => _ch.invokeMethod('stopped');
+
+  @override
+  Future<void> failed() => _ch.invokeMethod('failed');
 }

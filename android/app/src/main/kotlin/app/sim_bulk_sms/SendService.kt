@@ -47,6 +47,14 @@ class SendService : Service() {
         /** Guard alarm distance while working, and the retry after a refused or stalled start. */
         private const val GUARD_MS = 10L * 60 * 1000
         private const val RETRY_MS = 60L * 1000
+        /** How long Dart has to close its database after "finish", before the engine goes anyway. */
+        private const val CLOSE_MS = 15L * 1000
+        /** When Dart says it can't work now: the next start, and how often that is said. */
+        private const val FAILED_RETRY_MS = 5L * 60 * 1000
+        private const val FAILED_NOTICE_MS = 6L * 60 * 60 * 1000
+        /** Sends asked for that a failed run never took: the next run gets them. */
+        private val kept = ConcurrentLinkedQueue<Map<String, Any?>>()
+        private var lastFailedNotice = 0L
 
         @Volatile var isRunning = false
             private set
@@ -81,6 +89,15 @@ class SendService : Service() {
     private val pausing = mutableSetOf<Int>()
     private var lastActivity = 0L // elapsedRealtime of Dart's last call
     private var lastGuard = 0L
+    /** Dart has finished and is closing its database ("stopped" follows). */
+    private var closing = false
+    private val closed = Runnable {
+        if (closing) {
+            closing = false
+            // A job can arrive meanwhile: then start a fresh engine for it.
+            if (jobs.isEmpty()) shutdown(clean = true) else restartEngine()
+        }
+    }
     private val watchdog = object : Runnable {
         override fun run() {
             if (SystemClock.elapsedRealtime() - lastActivity > STALL_MS) {
@@ -119,6 +136,7 @@ class SendService : Service() {
         isRunning = true
         WakeScheduler.setBusy(this, true)
         val cid = intent?.getIntExtra(EXTRA_CAMPAIGN, -1) ?: -1
+        if (engine == null) while (true) jobs.add(kept.poll() ?: break)
         jobs.add(if (cid > 0) {
             val sub = intent?.getIntExtra(EXTRA_SUB, -1) ?: -1
             mapOf("campaignId" to cid, "subscriptionId" to (if (sub >= 0) sub else null))
@@ -219,10 +237,19 @@ class SendService : Service() {
                 }
                 "scheduleWake" -> result.success(WakeScheduler.schedule(this, call.argument<Number>("at")?.toLong()))
                 "finish" -> if (jobs.isEmpty()) {
+                    closing = true
+                    main.postDelayed(closed, CLOSE_MS)
                     result.success(true)
-                    // A job can still arrive before this runs: then start a fresh engine for it.
-                    main.post { if (jobs.isEmpty()) shutdown(clean = true) else restartEngine() }
                 } else result.success(false)
+                "stopped" -> {
+                    result.success(null)
+                    main.removeCallbacks(closed)
+                    main.post(closed)
+                }
+                "failed" -> {
+                    result.success(null)
+                    main.post { failed() }
+                }
                 else -> result.notImplemented()
             }
         }
@@ -239,9 +266,23 @@ class SendService : Service() {
         }.start()
     }
 
+    /** Dart can't do its work now (e.g. its database won't open): stop, keep the sends, try again soon. */
+    private fun failed() {
+        if (engine == null) return
+        kept.addAll(jobs.filter { it["campaignId"] != null })
+        val now = SystemClock.elapsedRealtime()
+        if (lastFailedNotice == 0L || now - lastFailedNotice > FAILED_NOTICE_MS) {
+            lastFailedNotice = now
+            Notifications.result(this, "Texts are waiting",
+                "Sending couldn't start. It is tried again every few minutes; opening ${getString(R.string.app_name)} can help.")
+        }
+        shutdown(clean = false, retryMs = FAILED_RETRY_MS)
+    }
+
     /** Dart has stopped (it was told to finish), but new jobs came in: run them in a new engine. */
     private fun restartEngine() {
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(closed); closing = false
         sms?.dispose(); sms = null
         control = null; pausing.clear()
         engine?.destroy(); engine = null
@@ -254,8 +295,9 @@ class SendService : Service() {
      * stopped by the system while working) the guard alarm starts it again shortly, and Dart's
      * start-up carries on with what was cut off.
      */
-    private fun shutdown(clean: Boolean) {
+    private fun shutdown(clean: Boolean, retryMs: Long = RETRY_MS) {
         main.removeCallbacks(watchdog)
+        main.removeCallbacks(closed); closing = false
         sms?.dispose(); sms = null
         control = null; pausing.clear()
         engine?.destroy(); engine = null
@@ -265,7 +307,7 @@ class SendService : Service() {
             WakeScheduler.cancelGuard(this)
             WakeScheduler.setBusy(this, false)
         } else {
-            WakeScheduler.guard(this, System.currentTimeMillis() + RETRY_MS)
+            WakeScheduler.guard(this, System.currentTimeMillis() + retryMs)
         }
         jobs.clear()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)

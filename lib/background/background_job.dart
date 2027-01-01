@@ -13,6 +13,7 @@ import '../platform/email/email_sender.dart';
 import '../platform/sms/sms_capability_service.dart';
 import '../features/birthdays/birthday_runner.dart';
 import 'background_host.dart';
+import 'background_runner.dart';
 
 /// How long the service waits after the last message for sent/delivery
 /// callbacks before stopping. Later delivery reports are not recorded.
@@ -29,6 +30,7 @@ class BackgroundJob {
     DateTime Function()? clock, Future<void> Function(Duration)? sleep,
     this.pollEvery = const Duration(seconds: 2), this.waitForCallbacks = deliveryWait,
     this.progressEvery = const Duration(seconds: 3),
+    this.onFault, this.repliesLimit = const Duration(seconds: 30), this.stepLimit = const Duration(minutes: 2),
   })  : _clock = clock ?? DateTime.now,
         _sleep = sleep ?? ((d) => Future<void>.delayed(d));
 
@@ -64,7 +66,13 @@ class BackgroundJob {
   /// Null where not wired up (some tests).
   final Future<bool> Function()? signInEnded;
   final Duration pollEvery, waitForCallbacks, progressEvery, repliesEvery;
-  bool _sharing = false;
+  /// Told of faults that don't stop the work, so they get fixed.
+  final FaultReporter? onFault;
+  /// Sending waits this long for the reply check, and for any other step
+  /// before it ([stepLimit]): one that hangs must not hold up every text.
+  final Duration repliesLimit, stepLimit;
+  Future<void>? _sharing;
+  bool _sharingLate = false, _toldStopped = false;
   Future<void>? _claiming;
   Future<void> _reports = Future<void>.value();
   int? _checksSeen;
@@ -84,8 +92,12 @@ class BackgroundJob {
       await _work();
     } finally {
       replies?.cancel();
+      // Not cut off in the middle of storing what it read.
+      if (!_sharingLate) await _shared(const Duration(seconds: 5));
     }
   }
+
+  void _fault(String step, Object e, StackTrace st) => unawaited(onFault?.call(step, e, st).catchError((_) {}));
 
   Future<void> _work() async {
     while (true) {
@@ -96,8 +108,13 @@ class BackgroundJob {
         try {
           if (job.campaignId != null) await _send(job.campaignId!, subscriptionId: job.subscriptionId);
           await _runDueSchedules();
-        } catch (e) {
-          await host.notifyResult('Background sending stopped', '$e');
+        } catch (e, st) {
+          _fault('send', e, st);
+          // Once a run, in plain words: the fault itself is reported.
+          if (!_toldStopped) {
+            _toldStopped = true;
+            await host.notifyResult('Some texts are still waiting', 'Open Messages++ to see them and send the rest.');
+          }
         }
         continue;
       }
@@ -110,7 +127,7 @@ class BackgroundJob {
 
   Future<void> _tellSignInEnded() async {
     try {
-      if (await signInEnded?.call() ?? false) {
+      if (await signInEnded?.call().within(stepLimit, 'sign-in check') ?? false) {
         await host.notifyResult('Signed out of Contacts++',
             'Texts from the web, the API and your organisations wait. Open Messages++ and sign in again.');
       }
@@ -173,8 +190,9 @@ class BackgroundJob {
 
   Future<bool> _canAuto() async {
     try {
-      return (await sms.getCapabilities()).canSendDirectly;
-    } catch (_) {
+      return (await sms.getCapabilities().within(stepLimit, 'capabilities')).canSendDirectly;
+    } catch (e, st) {
+      _fault('capabilities', e, st);
       return false;
     }
   }
@@ -186,8 +204,9 @@ class BackgroundJob {
     if (claim == null || !await _canAuto()) return;
     List<int> ids;
     try {
-      ids = await claim();
-    } catch (_) {
+      ids = await claim().within(stepLimit, 'claim');
+    } catch (e, st) {
+      _fault('claim', e, st);
       return; // offline or signed out: tried again on the next wake-up
     }
     for (final id in ids) {
@@ -223,8 +242,9 @@ class BackgroundJob {
   Future<void> _claimPriority() async {
     await Future<void>.value(); // so [_claiming] is set before this can end
     try {
-      await claimPriority!();
-    } catch (_) {
+      await claimPriority!().within(stepLimit, 'claim priority');
+    } catch (e, st) {
+      _fault('claim priority', e, st);
       // Offline or signed out: tried again in a minute.
     } finally {
       _claiming = null;
@@ -312,14 +332,24 @@ class BackgroundJob {
   }
 
   /// Never stops sending: what couldn't be shared goes on the next try.
+  /// Nor holds it up: past [repliesLimit] the texts go, and it isn't waited
+  /// for again until it ends.
   Future<void> _shareReplies() async {
-    if (_sharing) return;
-    _sharing = true;
+    final share = shareReplies;
+    if (share == null || _sharingLate) return;
+    _sharing ??= share().catchError((Object e, StackTrace st) => _fault('replies', e, st)).whenComplete(() {
+      _sharing = null;
+      _sharingLate = false;
+    });
+    await _shared(repliesLimit);
+  }
+
+  Future<void> _shared(Duration limit) async {
     try {
-      await shareReplies?.call();
-    } catch (_) {
-    } finally {
-      _sharing = false;
+      await _sharing?.within(limit, 'replies');
+    } on StepTimedOut catch (e, st) {
+      _sharingLate = true;
+      _fault('replies', e, st);
     }
   }
 
@@ -328,8 +358,10 @@ class BackgroundJob {
   /// One at a time, so no result is told twice.
   Future<void> _reportRelay() => _reports = _reports.then((_) async {
         try {
-          await reportRelay?.call();
-        } catch (_) {}
+          await reportRelay?.call().within(stepLimit, 'report');
+        } catch (e, st) {
+          _fault('report', e, st);
+        }
       });
 
   /// Until every message has a sent/failed result and (if the carrier sends

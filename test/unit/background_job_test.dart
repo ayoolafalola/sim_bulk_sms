@@ -84,6 +84,8 @@ class FakeHost implements BackgroundHost {
     if (lateJobs.isNotEmpty) { queue.addAll(lateJobs); lateJobs = []; return false; }
     return true;
   }
+  @override Future<void> stopped() async {}
+  @override Future<void> failed() async {}
 }
 
 void main() {
@@ -98,8 +100,12 @@ void main() {
   late DateTime now;
   late int groupId;
 
-  BackgroundJob job({Future<void> Function()? shareReplies, Future<bool> Function()? signInEnded}) => BackgroundJob(
-        shareReplies: shareReplies, signInEnded: signInEnded,
+  final faults = <String>[];
+  BackgroundJob job({Future<void> Function()? shareReplies, Future<bool> Function()? signInEnded,
+          Future<List<int>> Function()? claimRelay, Future<void> Function()? reportRelay}) => BackgroundJob(
+        shareReplies: shareReplies, signInEnded: signInEnded, claimRelay: claimRelay, reportRelay: reportRelay,
+        onFault: (step, error, _) async => faults.add('$step: ${error.runtimeType}'),
+        repliesLimit: const Duration(milliseconds: 50), stepLimit: const Duration(milliseconds: 50),
         host: host, sms: sms, orchestrator: orch, campaigns: campaigns, schedules: schedules,
         runner: ScheduleRunner(schedules: schedules, campaigns: campaigns, composer: composer),
         clock: () => now,
@@ -118,6 +124,7 @@ void main() {
   }
 
   setUp(() async {
+    faults.clear();
     db = await openAppDatabase(databaseFactoryFfi, inMemoryDatabasePath);
     campaigns = CampaignRepository(db);
     schedules = ScheduleRepository(db);
@@ -417,6 +424,21 @@ void main() {
     }).run();
     expect(sentBefore, 0);
     expect(sms.sentTo, hasLength(2));
+  });
+
+  test('a reply check, claim or report that hangs is given up on: the texts still go', () async {
+    final id = await campaign(2);
+    host.queue.addAll([BackgroundJobRequest.send(id), const BackgroundJobRequest.check()]);
+    var checks = 0;
+    await job(
+      shareReplies: () { checks++; return Completer<void>().future; },
+      claimRelay: () => Completer<List<int>>().future,
+      reportRelay: () => Completer<void>().future,
+    ).run().timeout(const Duration(seconds: 10));
+    expect(sms.sentTo, hasLength(2));
+    expect(host.finishes, 1);
+    expect(checks, 1, reason: 'the one that hangs is not started again or waited for twice');
+    expect(faults, containsAll(['replies: StepTimedOut', 'claim: StepTimedOut', 'report: StepTimedOut']));
   });
 
   test('a sign-in that Contacts++ ended is notified', () async {

@@ -1,6 +1,5 @@
 Bug fixes and Performance Upgrades
 
-• The app no longer signs itself out of Contacts++ while it is sending in the background.
-• After you sign in again on the same phone, texts it was sending carry on, and their results are shared.
-• If you do get signed out, a notification and a note on Campaigns tell you, so waiting texts aren't missed.
-• Before you send a failed text again, the app checks that it isn't already on its way.
+• Sending no longer stays on “Preparing to send…”: if it can't start, the app tries again by itself and tells you texts are waiting.
+• The app and its background sender no longer get in each other's way while saving.
+• A slow check for replies no longer holds up your texts.

@@ -20,10 +20,11 @@ const currentSchemaVersion = 15; // v4 was never used
 /// so tests can use an in-memory sqflite_common_ffi database.
 ///
 /// On Android, sqflite shares one native connection per file across the whole
-/// process (the app screen, the send service and push handlers). Code that
-/// opens the database only for a moment and then closes it must pass
-/// [singleInstance] false: closing the shared connection would close it under
-/// the app screen ("Could not load your campaigns") and the send service.
+/// process, and the engines using it can hurt each other: opening it again
+/// rolls back a change another one is making, closing it closes it for all,
+/// and an engine that ends in the middle of a change leaves the rest waiting.
+/// So only the app screen uses the shared connection. The send service and
+/// push handlers pass [singleInstance] false for one of their own, and close it.
 ///
 /// Android sets the file up while opening it, before busy_timeout applies, and
 /// refuses at once when another connection is writing (MESSAGES-MOBILE-2: the
@@ -58,7 +59,7 @@ Future<Database> _open(DatabaseFactory factory, String path, {required bool sing
         await db.execute('PRAGMA foreign_keys = ON');
         // The app screen and the background send service each hold a connection:
         // wait for a lock instead of failing with "database is locked".
-        await db.rawQuery('PRAGMA busy_timeout = 5000');
+        await db.rawQuery('PRAGMA busy_timeout = 15000');
       },
       onCreate: (db, v) async {
         final batch = db.batch();
